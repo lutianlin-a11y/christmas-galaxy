@@ -178,6 +178,11 @@ let scene, camera, renderer, composer, bloom, mainGroup, dustGeo, dustMat, starM
 let ornaments = [], photos = [], clock = new THREE.Clock(), uTime = 0, last = performance.now();
 let galaxy, galaxyMat, risers, riserMat, textHalo = null, fitZ = 48;
 const tmpV = new THREE.Vector3(), tmpS = new THREE.Vector3(), invM = new THREE.Matrix4();
+// 视觉增强开关：?fx=off 可一键关掉全部新增效果（用于真机对比帧率）
+const FX = new URLSearchParams(location.search).get('fx') !== 'off';
+let snowMat = null, trailMat = null, beamGroup = null, mistSprite = null, bokehMesh = null, topStarTex = null;
+let dolly = 0, bloomBase = 0.55, beat = 0;
+let analyser = null, freqData = null;
 let bgmAudio = new Audio(); bgmAudio.loop = true; let isMusicPlaying = false;
 
 /* ---------- 基础场景 ---------- */
@@ -229,7 +234,7 @@ function buildSky() {
     scene.add(dome);
 
     const n = CONFIG.stars;
-    const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), size = new Float32Array(n), ph = new Float32Array(n);
+    const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), size = new Float32Array(n), ph = new Float32Array(n), dep = new Float32Array(n);
     const pal = [[1, 1, 1], [0.72, 0.86, 1], [0.55, 0.75, 1], [1, 0.9, 0.72]];
     for (let i = 0; i < n; i++) {
         const r = 260 + Math.random() * 520, th = Math.random() * Math.PI * 2, p = Math.acos(2 * Math.random() - 1);
@@ -238,17 +243,24 @@ function buildSky() {
         col[i * 3] = c[0] * k; col[i * 3 + 1] = c[1] * k; col[i * 3 + 2] = c[2] * k;
         size[i] = Math.random() < 0.04 ? 3.2 + Math.random() * 2.4 : 1.0 + Math.random() * 1.4;
         ph[i] = Math.random() * Math.PI * 2;
+        dep[i] = Math.random() * Math.random();   // 多数星接近远层，少数近层负责视差
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
     g.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
     g.setAttribute('aPhase', new THREE.BufferAttribute(ph, 1));
+    g.setAttribute('aDepth', new THREE.BufferAttribute(dep, 1));
     starMat = new THREE.ShaderMaterial({
-        uniforms: { uTime: { value: 0 }, uPx: { value: renderer.getPixelRatio() } },
+        uniforms: { uTime: { value: 0 }, uPx: { value: renderer.getPixelRatio() }, uDrift: { value: FX ? 1 : 0 } },
         transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
-        vertexShader: `attribute float aSize; attribute float aPhase; attribute vec3 aColor; uniform float uTime; uniform float uPx; varying vec3 vC; varying float vT;
-            void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); gl_Position = projectionMatrix * mv;
+        vertexShader: `attribute float aSize; attribute float aPhase; attribute vec3 aColor; attribute float aDepth; uniform float uTime; uniform float uPx; uniform float uDrift; varying vec3 vC; varying float vT;
+            void main(){
+                vec3 p = position;
+                // 双层视差：近层缓慢绕轴漂移，远层几乎静止，形成深空纵深
+                float a = uTime * mix(0.0012, 0.013, aDepth) * uDrift;
+                p.xz = mat2(cos(a), -sin(a), sin(a), cos(a)) * p.xz;
+                vec4 mv = modelViewMatrix * vec4(p,1.0); gl_Position = projectionMatrix * mv;
                 vT = 0.55 + 0.45 * sin(uTime * (0.5 + aPhase * 0.3) + aPhase * 12.0); vC = aColor;
                 gl_PointSize = aSize * uPx * (0.75 + 0.55 * vT); }`,
         fragmentShader: `varying vec3 vC; varying float vT;
@@ -403,6 +415,7 @@ function buildTopStar() {
     x.save(); x.translate(256, 256); x.rotate(Math.PI / 4); x.translate(-256, -256); ray(120, 2.2, 0.6); x.restore();
     x.save(); x.translate(256, 256); x.rotate(-Math.PI / 4); x.translate(-256, -256); ray(120, 2.2, 0.6); x.restore();
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+    topStarTex = tex;   // 光柱与镜头光斑复用同一张星芒贴图，不额外占显存
     topStar = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
     topStar.position.set(0, CONFIG.tree.height / 2 + 1.4, 0);
     topStar.scale.set(10, 10, 1);
@@ -563,9 +576,10 @@ window.setMode = function (mode) {
     document.body.classList.toggle('focus-mode', mode === 'FOCUS');
     // 不同形态用不同的后期强度：看照片时几乎关掉辉光，避免白色相纸糊住画面
     if (bloom) {
-        if (mode === 'TEXT') { bloom.strength = 0.2; bloom.threshold = 1.0; }
-        else if (mode === 'FOCUS') { bloom.strength = 0.12; bloom.threshold = 1.0; }
-        else { bloom.strength = IS_MOBILE ? 0.42 : 0.55; bloom.threshold = 0.6; }
+        if (mode === 'TEXT') { bloomBase = 0.2; bloom.threshold = 1.0; }
+        else if (mode === 'FOCUS') { bloomBase = 0.12; bloom.threshold = 1.0; }
+        else { bloomBase = IS_MOBILE ? 0.42 : 0.55; bloom.threshold = 0.6; }
+        bloom.strength = bloomBase;
     }
     if (renderer) renderer.toneMappingExposure = 1.0;
     if (IS_MOBILE && STATE.sheet) toggleSheet();
@@ -811,6 +825,9 @@ function buildAurora() {
                     float vert = smoothstep(0.0, 0.05, h) * exp(-max(h, 0.0) * 1.6);          // 下亮上虚
                     float a = vert * (0.25 + 1.25 * pow(rays, 2.2)) * (0.7 + 0.6 * fine) * band;
                     a *= smoothstep(0.0, 0.16, x) * smoothstep(1.0, 0.84, x);                  // 左右淡出，看不到边界
+                    // 下缘一条被扰动的亮边，让极光“落地”，更有体积感
+                    float rim = exp(-pow((y - edge) / 0.045, 2.0)) * (0.55 + 0.45 * sin(uTime * 0.7 + uSeed));
+                    a += rim * 0.1;
                     vec3 cLow = vec3(0.16, 1.0, 0.55), cMid = vec3(0.2, 0.75, 1.0), cTop = vec3(0.82, 0.32, 0.98);
                     vec3 col = mix(cLow, cMid, smoothstep(0.04, 0.32, h));
                     col = mix(col, cTop, smoothstep(0.2, 0.62, h));
@@ -840,6 +857,171 @@ function layoutAurora() {
     });
 }
 
+/* ---------- 视觉增强：落雪 / 星轨 / 光柱 / 地雾 / 前景散景 ---------- */
+function buildSnow() {
+    if (!FX) return;
+    const n = IS_MOBILE ? 900 : 1800;
+    const pos = new Float32Array(n * 3), sz = new Float32Array(n), ph = new Float32Array(n), sp = new Float32Array(n), sw = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+        pos[i * 3] = (Math.random() - 0.5) * 92;
+        pos[i * 3 + 1] = Math.random() * 56 - 26;
+        pos[i * 3 + 2] = -34 + Math.random() * 62;
+        sz[i] = 0.7 + Math.random() * 1.7;
+        ph[i] = Math.random() * Math.PI * 2;
+        sp[i] = 0.7 + Math.random() * 1.5;
+        sw[i] = 0.4 + Math.random() * 1.2;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('aSize', new THREE.BufferAttribute(sz, 1));
+    g.setAttribute('aPhase', new THREE.BufferAttribute(ph, 1));
+    g.setAttribute('aSpeed', new THREE.BufferAttribute(sp, 1));
+    g.setAttribute('aSway', new THREE.BufferAttribute(sw, 1));
+    snowMat = new THREE.ShaderMaterial({
+        uniforms: { uTime: { value: 0 }, uPx: { value: renderer.getPixelRatio() }, uOpacity: { value: 0 } },
+        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+        vertexShader: `attribute float aSize; attribute float aPhase; attribute float aSpeed; attribute float aSway;
+            uniform float uTime; uniform float uPx; uniform float uOpacity; varying float vA;
+            void main(){
+                vec3 p = position;
+                // 高度循环全部在 shader 里完成，CPU 不碰任何一个雪片
+                p.y = mod(p.y + 26.0 - uTime * aSpeed * 1.6, 56.0) - 26.0;
+                p.x += sin(uTime * 0.35 + aPhase) * aSway;
+                p.z += cos(uTime * 0.28 + aPhase * 1.3) * aSway * 0.7;
+                vec4 mv = modelViewMatrix * vec4(p, 1.0);
+                gl_Position = projectionMatrix * mv;
+                gl_PointSize = aSize * uPx * (110.0 / -mv.z);
+                vA = uOpacity * (0.55 + 0.45 * sin(uTime * 1.2 + aPhase * 5.0));
+            }`,
+        fragmentShader: `varying float vA;
+            void main(){
+                vec2 c = gl_PointCoord - 0.5; float d = length(c);
+                float a = pow(smoothstep(0.5, 0.0, d), 2.2) * vA;
+                gl_FragColor = vec4(vec3(0.86, 0.93, 1.0) * a, a);
+            }`
+    });
+    const pts = new THREE.Points(g, snowMat);
+    pts.frustumCulled = false;
+    scene.add(pts);
+}
+
+function buildStarTrails() {
+    if (!FX) return;
+    const rings = [
+        { r: 23.0, y: -8.0, tilt: 2.1, n: 260, speed: 0.10, c: [0.60, 0.82, 1.0] },
+        { r: 26.5, y: -4.5, tilt: -1.7, n: 220, speed: -0.08, c: [1.00, 0.86, 0.60] },
+        { r: 29.0, y: -11.0, tilt: 1.4, n: 190, speed: 0.06, c: [0.75, 0.60, 1.0] }
+    ];
+    const total = rings.reduce((s, r) => s + r.n, 0);
+    const ang = new Float32Array(total), rad = new Float32Array(total), yy = new Float32Array(total),
+        tilt = new Float32Array(total), spd = new Float32Array(total), sz = new Float32Array(total), col = new Float32Array(total * 3);
+    let k = 0;
+    rings.forEach(R => {
+        for (let i = 0; i < R.n; i++, k++) {
+            ang[k] = Math.random() * Math.PI * 2;
+            rad[k] = R.r + (Math.random() - 0.5) * 1.1;
+            yy[k] = R.y + (Math.random() - 0.5) * 0.8;
+            tilt[k] = R.tilt;
+            spd[k] = R.speed * (0.9 + Math.random() * 0.2);
+            sz[k] = Math.random() < 0.12 ? 3.0 + Math.random() * 1.8 : 1.5 + Math.random() * 1.3;
+            const b = 0.55 + Math.random() * 0.45;
+            col[k * 3] = R.c[0] * b; col[k * 3 + 1] = R.c[1] * b; col[k * 3 + 2] = R.c[2] * b;
+        }
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(total * 3), 3));
+    g.setAttribute('aAng', new THREE.BufferAttribute(ang, 1));
+    g.setAttribute('aRad', new THREE.BufferAttribute(rad, 1));
+    g.setAttribute('aY', new THREE.BufferAttribute(yy, 1));
+    g.setAttribute('aTilt', new THREE.BufferAttribute(tilt, 1));
+    g.setAttribute('aSpeed', new THREE.BufferAttribute(spd, 1));
+    g.setAttribute('aSize', new THREE.BufferAttribute(sz, 1));
+    g.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+    trailMat = new THREE.ShaderMaterial({
+        uniforms: { uTime: { value: 0 }, uPx: { value: renderer.getPixelRatio() }, uOpacity: { value: 0 } },
+        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+        vertexShader: `attribute float aAng; attribute float aRad; attribute float aY; attribute float aTilt;
+            attribute float aSpeed; attribute float aSize; attribute vec3 aColor;
+            uniform float uTime; uniform float uPx; uniform float uOpacity; varying vec3 vC; varying float vA;
+            void main(){
+                // 每个粒子沿自己的椭圆轨道流动，整条环只靠 uTime 驱动
+                float a = aAng + uTime * aSpeed;
+                vec3 p = vec3(cos(a) * aRad, aY + sin(a) * aTilt, sin(a) * aRad);
+                vec4 mv = modelViewMatrix * vec4(p, 1.0);
+                gl_Position = projectionMatrix * mv;
+                gl_PointSize = aSize * uPx * (70.0 / -mv.z);
+                vC = aColor;
+                vA = uOpacity * (0.45 + 0.55 * sin(uTime * 1.6 + aAng * 6.0));
+            }`,
+        fragmentShader: `varying vec3 vC; varying float vA;
+            void main(){
+                vec2 c = gl_PointCoord - 0.5; float d = length(c);
+                float a = pow(smoothstep(0.5, 0.0, d), 2.6) * vA;
+                gl_FragColor = vec4(vC * a, a);
+            }`
+    });
+    const pts = new THREE.Points(g, trailMat);
+    pts.frustumCulled = false;
+    pts.position.y = -3;
+    scene.add(pts);
+}
+
+function buildBeams() {
+    if (!FX || !topStarTex) return;
+    beamGroup = new THREE.Group();
+    const mk = (w, h, rot, op) => {
+        const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: topStarTex, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+        s.scale.set(w, h, 1);
+        s.material.rotation = rot;
+        s.position.copy(topStar.position);
+        s.userData.base = op;
+        return s;
+    };
+    beamGroup.add(mk(4.5, 46, 0, 0.18));
+    beamGroup.add(mk(3.0, 30, 0.4, 0.13));
+    mainGroup.add(beamGroup);
+}
+
+function buildMist() {
+    if (!FX) return;
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: new THREE.CanvasTexture(softDisc(256)), color: 0x2f74d8, transparent: true,
+        opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false
+    }));
+    s.position.set(0, -14.5, 2);
+    s.scale.set(46, 12, 1);
+    scene.add(s);
+    mistSprite = s;
+}
+
+function buildBokeh() {
+    if (!FX) return;
+    const n = IS_MOBILE ? 12 : 18;
+    const geo = new THREE.PlaneGeometry(1, 1);
+    const mat = new THREE.MeshBasicMaterial({
+        map: new THREE.CanvasTexture(softDisc(128)), transparent: true, opacity: 0,
+        blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, fog: false, toneMapped: false
+    });
+    bokehMesh = new THREE.InstancedMesh(geo, mat, n);
+    const o = new THREE.Object3D(), c = new THREE.Color();
+    const tints = [0xffc978, 0x8fd0ff, 0xff9ecb, 0xfff0c8];
+    for (let i = 0; i < n; i++) {
+        o.position.set((Math.random() < 0.5 ? -1 : 1) * (15 + Math.random() * 12), (Math.random() - 0.5) * 26, 22 + Math.random() * 12);
+        const s = 4 + Math.random() * 7;
+        o.scale.set(s, s, 1);
+        o.rotation.z = Math.random() * Math.PI * 2;
+        o.updateMatrix();
+        bokehMesh.setMatrixAt(i, o.matrix);
+        c.setHex(tints[i % tints.length]).multiplyScalar(0.45 + Math.random() * 0.55);
+        bokehMesh.setColorAt(i, c);
+    }
+    bokehMesh.instanceMatrix.needsUpdate = true;
+    if (bokehMesh.instanceColor) bokehMesh.instanceColor.needsUpdate = true;
+    bokehMesh.frustumCulled = false;
+    bokehMesh.renderOrder = 5;
+    scene.add(bokehMesh);
+}
+
 /* ---------- 后期 ---------- */
 function buildPost() {
     composer = new EffectComposer(renderer);
@@ -854,15 +1036,27 @@ function animate() {
     const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); last = now;
     uTime += dt;
 
+    // 音乐脉冲：优先读低频能量；移动端无分析器时用缓慢呼吸代替（几乎不占 CPU）
+    let bass = 0;
+    if (analyser && isMusicPlaying) {
+        analyser.getByteFrequencyData(freqData);
+        bass = (freqData[1] + freqData[2] + freqData[3] + freqData[4]) / (4 * 255);
+    } else {
+        bass = (0.5 + 0.5 * Math.sin(uTime * 2.2)) * 0.3;
+    }
+    beat += (bass - beat) * Math.min(1, dt * 5);
+
     const tgS = (STATE.mode === 'SCATTER' || STATE.mode === 'FOCUS') ? 1 : 0;
     const tgT = STATE.mode === 'TEXT' ? 1 : 0;
     dustMat.uniforms.uScatter.value += (tgS - dustMat.uniforms.uScatter.value) * Math.min(1, dt * 2.4);
     dustMat.uniforms.uText.value += (tgT - dustMat.uniforms.uText.value) * Math.min(1, dt * 2.2);
     dustMat.uniforms.uSize.value += ((STATE.mode === 'TEXT' ? 0.5 : 1) - dustMat.uniforms.uSize.value) * Math.min(1, dt * 3);
-    dustMat.uniforms.uGain.value += ((STATE.mode === 'TEXT' ? 2.1 : 1) - dustMat.uniforms.uGain.value) * Math.min(1, dt * 3);
+    dustMat.uniforms.uGain.value += (((STATE.mode === 'TEXT' ? 2.1 : 1) * (1 + beat * 0.35)) - dustMat.uniforms.uGain.value) * Math.min(1, dt * 3);
     dustMat.uniforms.uTime.value = uTime;
     dustMat.uniforms.uBurst.value *= Math.max(0, 1 - dt * 2.4);
     starMat.uniforms.uTime.value = uTime;
+    if (snowMat) snowMat.uniforms.uTime.value = uTime;
+    if (trailMat) trailMat.uniforms.uTime.value = uTime;
     galaxy.rotation.z += 0.045 * dt;
     galaxyMat.uniforms.uTime.value = uTime;
     galaxyMat.uniforms.uOpacity.value += ((STATE.mode === 'TEXT' ? 0.18 : 1) - galaxyMat.uniforms.uOpacity.value) * Math.min(1, dt * 2.5);
@@ -933,8 +1127,25 @@ function animate() {
 
     const starTarget = STATE.mode === 'TEXT' ? 0 : 1;
     topStar.material.opacity += (starTarget - topStar.material.opacity) * Math.min(1, dt * 4);
-    const pulse = 10 + Math.sin(uTime * 1.7) * 0.7;
+    const pulse = 10 + Math.sin(uTime * 1.7) * 0.7 + beat * 1.1;
     topStar.scale.set(pulse, pulse, 1);
+
+    // 视觉增强层：落雪 / 星轨 / 地雾 / 前景散景，按模式淡入淡出，避免干扰看照片和字幕
+    const calm = STATE.mode === 'TEXT' ? 0.25 : (STATE.mode === 'FOCUS' ? 0.4 : 1);
+    if (snowMat) snowMat.uniforms.uOpacity.value += (0.6 * calm - snowMat.uniforms.uOpacity.value) * Math.min(1, dt * 2);
+    if (trailMat) trailMat.uniforms.uOpacity.value += ((STATE.mode === 'TEXT' ? 0.1 : STATE.mode === 'FOCUS' ? 0.18 : 0.55) - trailMat.uniforms.uOpacity.value) * Math.min(1, dt * 2);
+    if (mistSprite) mistSprite.material.opacity += ((STATE.mode === 'TREE' ? 0.16 : 0.03) - mistSprite.material.opacity) * Math.min(1, dt * 2);
+    if (bokehMesh) bokehMesh.material.opacity += (((STATE.mode === 'TREE' || STATE.mode === 'SCATTER') ? 0.15 : 0) - bokehMesh.material.opacity) * Math.min(1, dt * 2);
+    if (beamGroup) beamGroup.children.forEach(s => {
+        s.material.opacity = s.userData.base * (STATE.mode === 'TREE' ? (0.75 + 0.25 * Math.sin(uTime * 0.9)) : 0);
+    });
+    if (bokehMesh) { bokehMesh.rotation.z = Math.sin(uTime * 0.05) * 0.02; bokehMesh.position.y = Math.sin(uTime * 0.09) * 0.8; }
+
+    // 电影感运镜：树状态下极慢推拉，看照片/字幕时归位
+    const dollyTarget = STATE.mode === 'TREE' ? Math.sin(uTime * 0.14) * 1.8 : 0;
+    dolly += (dollyTarget - dolly) * Math.min(1, dt * 1.2);
+    camera.position.z = fitZ + dolly;
+    if (bloom) bloom.strength = bloomBase * (1 + ((STATE.mode === 'TREE' || STATE.mode === 'SCATTER') ? beat * 0.28 : 0));
 
     composer.render();
 }
@@ -964,6 +1175,12 @@ async function buildMusicChain() {
         musicGain = audioCtx.createGain();
         musicGain.gain.value = parseFloat(document.getElementById('slider-volume').value) / 100;
         src.connect(low); low.connect(high); high.connect(comp); comp.connect(musicGain); musicGain.connect(audioCtx.destination);
+        // 旁路一个分析器取低频能量，只做读取，不改变音质与音量
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 128;
+        analyser.smoothingTimeConstant = 0.82;
+        freqData = new Uint8Array(analyser.frequencyBinCount);
+        musicGain.connect(analyser);
         musicChainBuilt = true;
     } catch (e) { console.warn('Web Audio 增强不可用，改用原生播放', e); }
 }
@@ -1382,6 +1599,8 @@ function bindEvents() {
         composer.setSize(window.innerWidth, window.innerHeight);
         dustMat.uniforms.uPx.value = renderer.getPixelRatio();
         starMat.uniforms.uPx.value = renderer.getPixelRatio();
+        if (snowMat) snowMat.uniforms.uPx.value = renderer.getPixelRatio();
+        if (trailMat) trailMat.uniforms.uPx.value = renderer.getPixelRatio();
         if (STATE.mode === 'TEXT') buildTextTargets();
     });
     window.addEventListener('keydown', e => {
@@ -1424,9 +1643,14 @@ async function init() {
     initThree();
     buildSky();
     buildAurora();
+    buildSnow();
+    buildStarTrails();
+    buildBokeh();
+    buildMist();
     buildDust();
     buildOrnaments();
     buildTopStar();
+    buildBeams();
     buildRibbons();
     buildGalaxy();
     buildRisers();
