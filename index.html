@@ -95,7 +95,7 @@
 <div id="top-right">
     <button class="btn glass" id="btn-text" onclick="setMode('TEXT')">🎬 字幕</button>
     <button class="btn glass" id="btn-album" onclick="openAlbum()">🎁 彩蛋相册</button>
-    <button class="btn glass" id="btn-gesture" onclick="enableGesture()">✋ 手势控制</button>
+    <button class="btn glass" id="btn-gesture" onclick="toggleGesture()">✋ 手势控制</button>
     <button class="btn glass" id="btn-ui" onclick="toggleUI()">👁 隐藏界面</button>
 </div>
 
@@ -135,7 +135,7 @@
 <div id="mobile-bar">
     <button class="mbtn" id="mbtn-mode" onclick="toggleModeBtn()"><b>🎬</b><span>字幕</span></button>
     <button class="mbtn" onclick="openAlbum()"><b>🎁</b><span>换照片</span></button>
-    <button class="mbtn" id="mbtn-gesture" onclick="enableGesture()"><b>✋</b><span id="mgesture-label">手势</span></button>
+    <button class="mbtn" id="mbtn-gesture" onclick="toggleGesture()"><b>✋</b><span id="mgesture-label">手势</span></button>
     <button class="mbtn" onclick="toggleMusicPlay()"><b>♪</b><span>音乐</span></button>
     <button class="mbtn" onclick="shareLink()"><b>↗</b><span>分享</span></button>
 </div>
@@ -149,7 +149,7 @@
     <div>☝️ 食指指向照片 → 停留 0.9 秒放大</div>
     <div>↔️ 放大后手移开 → 停留 0.7 秒恢复</div>
     <div>✌️ 剪刀手上下移动 → 放大 / 缩小</div>
-    <div class="tip">点一下关闭</div>
+    <div class="tip">点一下关闭 · 再点底部「手势」可关闭手势</div>
 </div>
 
 <div id="gesture-hint">拖动旋转 · 双指缩放 · 点击相框放大</div>
@@ -918,7 +918,6 @@ function animate() {
 
     textHalo.material.opacity += ((STATE.mode === 'TEXT' ? 0.16 : 0) - textHalo.material.opacity) * Math.min(1, dt * 2.4);
     textHalo.material.rotation += 0.05 * dt;
-    updateHandUI(dt);
 
     // 远空极光：看字幕/看照片时压暗，避免抢画面
     const skyTarget = STATE.mode === 'TEXT' ? 0.22 : (STATE.mode === 'FOCUS' ? 0.3 : 1);
@@ -1016,22 +1015,53 @@ window.updateSpeed = function (v) {
 
 /* ---------- 手势（可选，需 HTTPS 或 localhost） ---------- */
 let handLandmarker = null, video = null, gestureBusy = false, lastGesture = 0;
+let gestureStream = null, gestureTimer = null;
 const HAND = {
     vx: 0, vy: 0, until: 0, prev: null,
     active: false, pose: 'NONE', x: 0, y: 0, sx: 0, sy: 0, init: false,
-    hover: null, dwell: 0, armed: true, zoomPrev: null, chipT: 0, blockUntil: 0
+    hover: null, lock: null, lockT: 0, candLock: null, candT: 0,
+    dwell: 0, armed: true, zoomPrev: null, chipT: 0, blockUntil: 0,
+    lastSeen: 0, candPose: 'NONE', candPoseT: 0
 };
 function setHandChip(text) {
     const c = document.getElementById('hand-chip'); if (!c) return;
     c.textContent = text; c.classList.add('on');
 }
+function setGestureLabel(t) {
+    const a = document.getElementById('mgesture-label'); if (a) a.textContent = t;
+    const b = document.getElementById('btn-gesture'); if (b) b.textContent = t === '手势中' ? '✋ 关闭手势' : '✋ 手势控制';
+}
+function resetHandState() {
+    HAND.active = false; HAND.pose = 'NONE'; HAND.candPose = 'NONE';
+    HAND.prev = null; HAND.until = 0; HAND.zoomPrev = null; HAND.init = false;
+    HAND.lock = null; HAND.candLock = null; HAND.hover = null; HAND.dwell = 0; HAND.armed = true;
+    const el = document.getElementById('hand-cursor');
+    if (el) { el.classList.remove('on', 'hit'); el.style.setProperty('--p', '0%'); }
+}
+window.disableGesture = function () {
+    if (gestureTimer) { clearTimeout(gestureTimer); gestureTimer = null; }
+    if (handAimTimer) { clearInterval(handAimTimer); handAimTimer = null; }
+    try { if (handLandmarker) handLandmarker.close(); } catch (e) {}
+    handLandmarker = null;
+    if (gestureStream) { gestureStream.getTracks().forEach(t => t.stop()); gestureStream = null; }
+    if (video) { video.srcObject = null; video.remove(); video = null; }
+    resetHandState();
+    const chip = document.getElementById('hand-chip'); if (chip) chip.classList.remove('on');
+    const guide = document.getElementById('hand-guide'); if (guide) guide.classList.remove('on');
+    setGestureLabel('手势');
+    toast('手势已关闭');
+};
+window.toggleGesture = function () {
+    if (handLandmarker) { disableGesture(); return; }
+    if (gestureBusy) { toast('手势正在加载…'); return; }
+    enableGesture();
+};
 window.enableGesture = async function () {
     if (handLandmarker || gestureBusy) return;
     if (!window.isSecureContext) { toast('摄像头需要 HTTPS 或 localhost'); return; }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast('当前浏览器不支持摄像头，请用系统浏览器（Safari/Chrome）打开'); return; }
     gestureBusy = true;
-    const label = document.getElementById('mgesture-label');
-    if (label) label.textContent = '加载中';
+    setGestureLabel('加载中');
     try {
         video = document.createElement('video');
         video.playsInline = true; video.muted = true; video.autoplay = true;
@@ -1039,23 +1069,38 @@ window.enableGesture = async function () {
         // 只作为手势识别输入：缩到 2px 留在视口内（部分手机浏览器会暂停屏幕外的视频解码）
         video.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1';
         document.body.appendChild(video);
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640, height: 480 }, audio: false });
-        video.srcObject = stream;
+        // 手机上用更低分辨率，推理更快、更省电
+        gestureStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: IS_MOBILE ? 480 : 640, height: IS_MOBILE ? 360 : 480 }, audio: false });
+        video.srcObject = gestureStream;
         try { await video.play(); } catch (e) { setTimeout(() => video.play().catch(() => {}), 300); }
         const mp = await import('./vendor/mediapipe/vision_bundle.mjs');
         const fileset = await mp.FilesetResolver.forVisionTasks('./vendor/mediapipe/wasm');
-        handLandmarker = await mp.HandLandmarker.createFromOptions(fileset, { baseOptions: { modelAssetPath: './vendor/mediapipe/hand_landmarker.task' }, runningMode: 'VIDEO', numHands: 1 });
-        if (label) label.textContent = '手势中';
+        const make = (delegate) => mp.HandLandmarker.createFromOptions(fileset, {
+            baseOptions: { modelAssetPath: './vendor/mediapipe/hand_landmarker.task', delegate },
+            runningMode: 'VIDEO', numHands: 1
+        });
+        try { handLandmarker = await make('GPU'); }      // 有 GPU 时推理更快，卡顿更少
+        catch (e) { handLandmarker = await make('CPU'); }
+        setGestureLabel('手势中');
         setHandChip('✋ 手势 v2 已开启');
+        startHandAim();
         const guide = document.getElementById('hand-guide');
         if (guide) { guide.classList.add('on'); clearTimeout(guide._t); guide._t = setTimeout(() => guide.classList.remove('on'), 7000); }
-        toast('手势已开启：看屏幕上的手势说明');
-        setInterval(detectGesture, IS_MOBILE ? 120 : 80);
+        toast('手势已开启：食指指向照片，停留即可放大');
+        const loop = () => {
+            if (!handLandmarker) return;
+            detectGesture();
+            gestureTimer = setTimeout(loop, IS_MOBILE ? 140 : 90);
+        };
+        loop();
     } catch (e) {
         console.warn(e);
-        if (label) label.textContent = '不可用';
+        setGestureLabel('手势');
         toast('手势不可用：请允许相机权限（微信内可能被限制）');
-        if (video) video.style.display = 'none';
+        try { if (gestureStream) gestureStream.getTracks().forEach(t => t.stop()); } catch (err) {}
+        gestureStream = null;
+        if (video) { video.remove(); video = null; }
+        handLandmarker = null;
     }
     gestureBusy = false;
 };
@@ -1063,19 +1108,45 @@ function detectGesture() {
     if (!handLandmarker || !video || video.readyState < 2) return;
     const now = performance.now();
     let lm; try { lm = handLandmarker.detectForVideo(video, now).landmarks[0]; } catch (e) { return; }
-    if (!lm) { HAND.active = false; HAND.pose = 'NONE'; HAND.prev = null; HAND.until = 0; HAND.zoomPrev = null; HAND.init = false; return; }
-    const up = (a, b) => lm[a].y < lm[b].y - 0.02;
+    if (!lm) {
+        // 短暂丢手不立刻清空，避免光标闪烁、停留进度被重置
+        if (now - HAND.lastSeen > 420) resetHandState();
+        return;
+    }
+    HAND.lastSeen = now;
+    const up = (a, b) => lm[a].y < lm[b].y - 0.015;
     const idx = up(8, 6), mid = up(12, 10), rng = up(16, 14), pky = up(20, 18);
     const open = (idx ? 1 : 0) + (mid ? 1 : 0) + (rng ? 1 : 0) + (pky ? 1 : 0);
     const palmX = (lm[0].x + lm[5].x + lm[17].x) / 3, palmY = (lm[0].y + lm[5].y + lm[17].y) / 3;
-    // 光标位置：食指指尖镜像映射到屏幕
     HAND.active = true;
-    HAND.x = (1 - lm[8].x) * window.innerWidth;
-    HAND.y = lm[8].y * window.innerHeight;
 
-    // 1) 五指张开：炸开成星云；保持张开左右/上下移动则旋转
-    if (open >= 4) {
-        HAND.pose = 'PALM';
+    // 姿态判定：食指伸出且中指收拢即视为“指向”，比严格要求其余三指都收拢更容易识别
+    let pose = 'OTHER';
+    if (open >= 4) pose = 'PALM';
+    else if (idx && !mid) pose = 'POINT';
+    else if (idx && mid && !rng && !pky) pose = 'SCISSORS';
+    else if (open === 0) pose = 'FIST';
+
+    // 进入指向立即生效；离开指向要稳定 240ms，防止手指抖动导致光标闪断
+    if (pose === 'POINT') {
+        HAND.x = (1 - lm[8].x) * window.innerWidth;
+        HAND.y = lm[8].y * window.innerHeight;
+        HAND.pose = 'POINT'; HAND.candPose = 'POINT'; HAND.candPoseT = now;
+    } else {
+        if (HAND.candPose !== pose) { HAND.candPose = pose; HAND.candPoseT = now; }
+        if (now - HAND.candPoseT > 240 && HAND.pose !== pose) HAND.pose = pose;
+    }
+    const P = HAND.pose;
+
+    // 1) 指向：光标选择照片（停留判定在 animate 里）
+    if (P === 'POINT') {
+        HAND.zoomPrev = null;
+        if (now - HAND.chipT > 1500) { HAND.chipT = now; setHandChip('✋ 指向照片，停留放大'); }
+        return;
+    }
+
+    // 2) 五指张开：炸开成星云；保持张开移动手掌则旋转
+    if (P === 'PALM') {
         HAND.zoomPrev = null;
         const mx = 1 - palmX;
         if (HAND.prev) {
@@ -1093,16 +1164,8 @@ function detectGesture() {
     }
     HAND.prev = null; HAND.until = 0;
 
-    // 2) 只伸食指：指向光标，停留 0.9 秒选中/恢复照片（在 animate 里累计）
-    if (idx && !mid && !rng && !pky) {
-        HAND.pose = 'POINT'; HAND.zoomPrev = null;
-        if (now - HAND.chipT > 1200) { HAND.chipT = now; setHandChip('✋ 指向照片，停留选中'); }
-        return;
-    }
-
     // 3) 剪刀手：手向上抬=放大，向下压=缩小（树和照片都有效）
-    if (idx && mid && !rng && !pky) {
-        HAND.pose = 'SCISSORS';
+    if (P === 'SCISSORS') {
         if (HAND.zoomPrev != null && STATE.mode !== 'TEXT') {
             const dy = palmY - HAND.zoomPrev;
             if (Math.abs(dy) > 0.003) {
@@ -1117,15 +1180,19 @@ function detectGesture() {
     HAND.zoomPrev = null;
 
     // 4) 握拳：合拢回圣诞树（同时退出照片放大）
-    HAND.pose = 'FIST';
-    if (open === 0 && now - lastGesture > 1000) {
+    if (P === 'FIST' && open === 0 && now - lastGesture > 1000) {
         lastGesture = now;
         if (STATE.mode !== 'TREE') { setMode('TREE'); setHandChip('✋ 圣诞树'); }
         else setHandChip('✋ 圣诞树');
     }
 }
 
-/* 手势光标 + 照片停留选中（每帧调用） */
+/* 手势光标 + 照片停留选中（独立定时器驱动，不受渲染帧率影响） */
+let handAimTimer = null;
+function startHandAim() {
+    if (handAimTimer) clearInterval(handAimTimer);
+    handAimTimer = setInterval(() => updateHandUI(0.06), 60);
+}
 function updateHandUI(dt) {
     const el = document.getElementById('hand-cursor');
     if (!el) return;
@@ -1135,52 +1202,73 @@ function updateHandUI(dt) {
     if (!aiming) {
         el.classList.remove('on', 'hit');
         el.style.setProperty('--p', '0%');
-        HAND.hover = null; HAND.dwell = 0; HAND.armed = true;
+        HAND.hover = null; HAND.lock = null; HAND.candLock = null; HAND.dwell = 0; HAND.armed = true;
         return;
     }
     if (!HAND.init) { HAND.sx = HAND.x; HAND.sy = HAND.y; HAND.init = true; }
-    const k = Math.min(1, dt * 14);
+    const step = dt;
+    const k = Math.min(1, step * 16);
     HAND.sx += (HAND.x - HAND.sx) * k;
     HAND.sy += (HAND.y - HAND.sy) * k;
     el.classList.add('on');
     el.style.transform = 'translate(' + HAND.sx + 'px, ' + HAND.sy + 'px)';
 
-    // 用屏幕空间判断光标是否落在照片上（比 3D 射线更好点中）
+    // 屏幕空间命中：大容差 + 近距离吸附，手不用停得特别准
     const W = window.innerWidth, H = window.innerHeight;
     const tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-    let best = null, bestD = Infinity;
+    const inFocus = STATE.mode === 'FOCUS';
+    const pad = IS_MOBILE ? 64 : 30, snap = IS_MOBILE ? 130 : 90;
+    const cands = [];
     photos.forEach(p => {
-        if (STATE.mode === 'FOCUS' && STATE.focus !== p) return;
+        if (inFocus && STATE.focus !== p) return;
         const v = p.mesh.position.clone().project(camera);
         if (v.z > 1) return;
         const sx = (v.x * 0.5 + 0.5) * W, sy = (-v.y * 0.5 + 0.5) * H;
         const dist = Math.max(1, camera.position.distanceTo(p.mesh.position));
         const pxW = (H / 2) / (tanH * dist) * camera.zoom;
-        const halfW = Math.abs(p.w * p.mesh.scale.x) * 0.5 * pxW + (IS_MOBILE ? 46 : 26);
-        const halfH = Math.abs(p.h * p.mesh.scale.y) * 0.5 * pxW + (IS_MOBILE ? 46 : 26);
+        const halfW = Math.abs(p.w * p.mesh.scale.x) * 0.5 * pxW;
+        const halfH = Math.abs(p.h * p.mesh.scale.y) * 0.5 * pxW;
         const dx = Math.abs(HAND.sx - sx), dy = Math.abs(HAND.sy - sy);
-        if (dx < halfW && dy < halfH && dx * dx + dy * dy < bestD) { bestD = dx * dx + dy * dy; best = p; }
+        const d = Math.hypot(dx, dy);
+        const inBox = dx < halfW + pad && dy < halfH + pad;
+        const near = d < snap + Math.max(halfW, halfH) * 0.4;
+        if (inBox || near) cands.push({ p, z: v.z, d });
     });
-    if (best !== HAND.hover) {
-        if (best) { HAND.hover = best; HAND.dwell = 0; }
-    }
-    const nowMs = performance.now();
-    const inFocus = STATE.mode === 'FOCUS';
-    // 短暂脱离照片（手抖/画面旋转）时保留一点进度，别立刻清零
-    if (!best && !inFocus) { HAND.dwell = Math.max(0, HAND.dwell - dt * 3); if (HAND.dwell <= 0) HAND.hover = null; if (performance.now() > HAND.blockUntil) HAND.armed = true; }
 
-    // 看照片时：把手移开照片、停在空白处 0.7 秒即可恢复（不会一直放大卡住）
-    if (!best) {
+    // 目标锁定：保持已选中的照片，手轻微移动不会跳到旁边那张
+    let target = null;
+    if (HAND.lock) {
+        const still = cands.find(c => c.p === HAND.lock);
+        if (still) {
+            const lv = HAND.lock.mesh.position.clone().project(camera);
+            const lsx = (lv.x * 0.5 + 0.5) * W, lsy = (-lv.y * 0.5 + 0.5) * H;
+            const away = Math.hypot(HAND.sx - lsx, HAND.sy - lsy) > (IS_MOBILE ? 250 : 170);
+            if (!away) { target = HAND.lock; HAND.lockT = performance.now(); }
+        }
+        if (!target && performance.now() - HAND.lockT > 450) HAND.lock = null;
+    }
+    if (!target && cands.length) {
+        // 多张重叠时优先“挡在最前面”的那张（投影 z 更小），而不是屏幕距离最近的
+        cands.sort((a, b) => (a.z - b.z) || (a.d - b.d));
+        const first = cands[0].p;
+        if (HAND.candLock !== first) { HAND.candLock = first; HAND.candT = performance.now(); }
+        if (performance.now() - HAND.candT > 150) { HAND.lock = first; HAND.lockT = performance.now(); }
+        target = first;
+    }
+    HAND.hover = target;
+    const nowMs = performance.now();
+
+    // 看照片时：把手移开照片、停在空白处 0.7 秒即可恢复
+    if (!target) {
         el.classList.remove('hit');
         if (!inFocus) { setTip('指向照片'); el.style.setProperty('--p', '0%'); return; }
         if (nowMs < HAND.blockUntil) { el.style.setProperty('--p', '0%'); return; }
         const NEED_RESTORE = 0.7;
         setTip('停留恢复');
-        HAND.dwell += dt;
+        HAND.dwell += step;
         el.style.setProperty('--p', Math.min(100, HAND.dwell / NEED_RESTORE * 100) + '%');
         if (HAND.dwell >= NEED_RESTORE) {
-            HAND.dwell = 0; HAND.armed = false;
-            HAND.blockUntil = nowMs + 1300;
+            HAND.dwell = 0; HAND.armed = false; HAND.blockUntil = nowMs + 1300;
             el.style.setProperty('--p', '0%');
             setMode('TREE'); setHandChip('✋ 已恢复圣诞树');
         }
@@ -1188,18 +1276,16 @@ function updateHandUI(dt) {
     }
 
     el.classList.add('hit');
-    // 已经是这张放大照片：只显示光标，不重复触发
     if (inFocus) { HAND.dwell = 0; setTip('移开停留恢复'); el.style.setProperty('--p', '0%'); return; }
     if (!HAND.armed || nowMs < HAND.blockUntil) { el.style.setProperty('--p', '0%'); return; }
-    const NEED = 0.9;
+    const NEED = 0.75;
     setTip('停留放大');
-    HAND.dwell += dt;
+    HAND.dwell += step;
     el.style.setProperty('--p', Math.min(100, HAND.dwell / NEED * 100) + '%');
     if (HAND.dwell >= NEED) {
-        HAND.armed = false; HAND.dwell = 0;
-        HAND.blockUntil = nowMs + 1200;   // 冷却：避免刚放大就被误判为恢复
+        HAND.armed = false; HAND.dwell = 0; HAND.blockUntil = nowMs + 1200;
         el.style.setProperty('--p', '0%');
-        setMode('FOCUS'); STATE.focus = best;
+        setMode('FOCUS'); STATE.focus = target;
         setHandChip('✋ 已放大 · 手移开停留恢复');
     }
 }
