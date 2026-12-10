@@ -65,6 +65,11 @@
     #hand-cursor::before { content: ''; position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: #ffd97a; box-shadow: 0 0 0 1.5px rgba(0,0,0,.55), 0 0 14px #ffd97a; }
     #hand-cursor i { position: absolute; inset: -2px; border-radius: 50%; background: conic-gradient(#ffe9b8 var(--p, 0%), rgba(255,217,122,0) 0); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 4px)); mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 4px)); }
     #hand-cursor em { position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: 7px; padding: 2px 7px; border-radius: 7px; background: rgba(3,6,15,.78); border: 1px solid rgba(230,201,138,.4); color: #ffe9b8; font-size: 10px; font-style: normal; letter-spacing: .06em; white-space: nowrap; }
+    /* 手势说明面板：开启手势后弹出，点一下关闭 */
+    #hand-guide { display: none; position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(100px + env(safe-area-inset-bottom)); z-index: 80; width: min(330px, calc(100vw - 32px)); padding: 14px 16px 12px; font-size: 12px; line-height: 1.9; color: #e9eefb; }
+    #hand-guide.on { display: block; }
+    #hand-guide b { display: block; font-size: 13px; letter-spacing: .14em; color: var(--gold); margin-bottom: 6px; }
+    #hand-guide .tip { margin-top: 6px; font-size: 10px; letter-spacing: .1em; color: #8d9ab9; text-align: center; }
 
     @media (max-width: 760px), (hover: none) and (pointer: coarse) {
         #mobile-bar { display: flex; }
@@ -137,6 +142,15 @@
 <button id="burst-fab" onclick="burstText()">💥 点这里炸开</button>
 <div id="hand-chip">✋ 手势已开启</div>
 <div id="hand-cursor"><i></i><em>停留选中</em></div>
+<div id="hand-guide" class="glass" onclick="this.classList.remove('on')">
+    <b>手势控制 v2</b>
+    <div>🖐 五指张开 → 星云（移动手掌旋转）</div>
+    <div>✊ 握拳 → 合拢成圣诞树</div>
+    <div>☝️ 食指指向照片 → 停留 0.9 秒放大</div>
+    <div>↔️ 放大后手移开 → 停留 0.7 秒恢复</div>
+    <div>✌️ 剪刀手上下移动 → 放大 / 缩小</div>
+    <div class="tip">点一下关闭</div>
+</div>
 
 <div id="gesture-hint">拖动旋转 · 双指缩放 · 点击相框放大</div>
 <div id="toast"></div>
@@ -1032,8 +1046,10 @@ window.enableGesture = async function () {
         const fileset = await mp.FilesetResolver.forVisionTasks('./vendor/mediapipe/wasm');
         handLandmarker = await mp.HandLandmarker.createFromOptions(fileset, { baseOptions: { modelAssetPath: './vendor/mediapipe/hand_landmarker.task' }, runningMode: 'VIDEO', numHands: 1 });
         if (label) label.textContent = '手势中';
-        setHandChip('✋ 手势已开启');
-        toast('张开手掌=星云 · 握拳=圣诞树 · 食指停留=放大照片 · 剪刀手上下=缩放');
+        setHandChip('✋ 手势 v2 已开启');
+        const guide = document.getElementById('hand-guide');
+        if (guide) { guide.classList.add('on'); clearTimeout(guide._t); guide._t = setTimeout(() => guide.classList.remove('on'), 7000); }
+        toast('手势已开启：看屏幕上的手势说明');
         setInterval(detectGesture, IS_MOBILE ? 120 : 80);
     } catch (e) {
         console.warn(e);
