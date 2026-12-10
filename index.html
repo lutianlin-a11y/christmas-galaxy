@@ -180,7 +180,7 @@ let galaxy, galaxyMat, risers, riserMat, textHalo = null, fitZ = 48;
 const tmpV = new THREE.Vector3(), tmpS = new THREE.Vector3(), invM = new THREE.Matrix4();
 // 视觉增强开关：?fx=off 可一键关掉全部新增效果（用于真机对比帧率）
 const FX = new URLSearchParams(location.search).get('fx') !== 'off';
-let snowMat = null, trailMat = null, beamGroup = null, mistSprite = null, bokehMesh = null, topStarTex = null;
+let snowMat = null, trailMats = [], trailMeshes = [], nebulaSprites = [], beamGroup = null, mistSprite = null, bokehMesh = null, topStarTex = null;
 let dolly = 0, bloomBase = 0.55, beat = 0;
 let analyser = null, freqData = null;
 let bgmAudio = new Audio(); bgmAudio.loop = true; let isMusicPlaying = false;
@@ -280,6 +280,10 @@ function buildSky() {
         const r = 300 + Math.random() * 200, a = Math.random() * Math.PI * 2;
         s.position.set(Math.cos(a) * r, (Math.random() - 0.5) * 260, -Math.abs(Math.sin(a) * r) - 120);
         const sc = 190 + Math.random() * 240; s.scale.set(sc, sc * (0.6 + Math.random() * 0.6), 1);
+        // 记录基准位置，做极慢的星云漂移
+        s.userData.bx = s.position.x; s.userData.by = s.position.y;
+        s.userData.baseOp = s.material.opacity; s.userData.ph = Math.random() * Math.PI * 2;
+        nebulaSprites.push(s);
         scene.add(s);
     }
 }
@@ -908,62 +912,57 @@ function buildSnow() {
 function buildStarTrails() {
     if (!FX) return;
     const rings = [
-        { r: 23.0, y: -8.0, tilt: 2.1, n: 260, speed: 0.10, c: [0.60, 0.82, 1.0] },
-        { r: 26.5, y: -4.5, tilt: -1.7, n: 220, speed: -0.08, c: [1.00, 0.86, 0.60] },
-        { r: 29.0, y: -11.0, tilt: 1.4, n: 190, speed: 0.06, c: [0.75, 0.60, 1.0] }
+        { r: 15.5, y: 1.5, tilt: 0.30, n: 400, spin: 0.14, c: [0.62, 0.84, 1.0] },
+        { r: 19.0, y: -1.0, tilt: -0.24, n: 400, spin: -0.10, c: [1.00, 0.86, 0.60] },
+        { r: 22.5, y: -4.5, tilt: 0.44, n: 400, spin: 0.08, c: [0.78, 0.62, 1.0] }
     ];
-    const total = rings.reduce((s, r) => s + r.n, 0);
-    const ang = new Float32Array(total), rad = new Float32Array(total), yy = new Float32Array(total),
-        tilt = new Float32Array(total), spd = new Float32Array(total), sz = new Float32Array(total), col = new Float32Array(total * 3);
-    let k = 0;
     rings.forEach(R => {
-        for (let i = 0; i < R.n; i++, k++) {
-            ang[k] = Math.random() * Math.PI * 2;
-            rad[k] = R.r + (Math.random() - 0.5) * 1.1;
-            yy[k] = R.y + (Math.random() - 0.5) * 0.8;
-            tilt[k] = R.tilt;
-            spd[k] = R.speed * (0.9 + Math.random() * 0.2);
-            sz[k] = Math.random() < 0.12 ? 3.0 + Math.random() * 1.8 : 1.5 + Math.random() * 1.3;
-            const b = 0.55 + Math.random() * 0.45;
-            col[k * 3] = R.c[0] * b; col[k * 3 + 1] = R.c[1] * b; col[k * 3 + 2] = R.c[2] * b;
+        const pos = new Float32Array(R.n * 3), sz = new Float32Array(R.n), ph = new Float32Array(R.n), col = new Float32Array(R.n * 3);
+        for (let i = 0; i < R.n; i++) {
+            const a = (i / R.n) * Math.PI * 2;
+            const rr = R.r + (Math.random() - 0.5) * 1.4;
+            pos[i * 3] = Math.cos(a) * rr;
+            pos[i * 3 + 1] = (Math.random() - 0.5) * 0.9;
+            pos[i * 3 + 2] = Math.sin(a) * rr;
+            const q = Math.random();
+            sz[i] = q < 0.1 ? 2.8 + Math.random() * 0.9 : (q < 0.35 ? 1.8 + Math.random() * 0.8 : 0.9 + Math.random() * 0.7);
+            ph[i] = Math.random() * Math.PI * 2;
+            const b = 0.5 + Math.random() * 0.5;
+            col[i * 3] = R.c[0] * b; col[i * 3 + 1] = R.c[1] * b; col[i * 3 + 2] = R.c[2] * b;
         }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setAttribute('aSize', new THREE.BufferAttribute(sz, 1));
+        g.setAttribute('aPhase', new THREE.BufferAttribute(ph, 1));
+        g.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+        const mat = new THREE.ShaderMaterial({
+            uniforms: { uTime: { value: 0 }, uPx: { value: renderer.getPixelRatio() }, uOpacity: { value: 0 } },
+            transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+            vertexShader: `attribute float aSize; attribute float aPhase; attribute vec3 aColor;
+                uniform float uTime; uniform float uPx; uniform float uOpacity; varying vec3 vC; varying float vA;
+                void main(){
+                    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+                    gl_Position = projectionMatrix * mv;
+                    gl_PointSize = aSize * uPx * (110.0 / -mv.z);
+                    vC = aColor;
+                    vA = uOpacity * (0.55 + 0.45 * sin(uTime * 2.2 + aPhase));
+                }`,
+            fragmentShader: `varying vec3 vC; varying float vA;
+                void main(){
+                    vec2 c = gl_PointCoord - 0.5; float d = length(c);
+                    float a = pow(smoothstep(0.5, 0.0, d), 2.4) * vA;
+                    gl_FragColor = vec4(vC * a, a);
+                }`
+        });
+        const pts = new THREE.Points(g, mat);
+        pts.frustumCulled = false;
+        pts.position.y = -3 + R.y;
+        pts.rotation.x = R.tilt;          // 轨道倾角
+        pts.userData.spin = R.spin;       // 整条环缓慢自转，不做逐粒子计算
+        scene.add(pts);
+        trailMeshes.push(pts);
+        trailMats.push(mat);
     });
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(total * 3), 3));
-    g.setAttribute('aAng', new THREE.BufferAttribute(ang, 1));
-    g.setAttribute('aRad', new THREE.BufferAttribute(rad, 1));
-    g.setAttribute('aY', new THREE.BufferAttribute(yy, 1));
-    g.setAttribute('aTilt', new THREE.BufferAttribute(tilt, 1));
-    g.setAttribute('aSpeed', new THREE.BufferAttribute(spd, 1));
-    g.setAttribute('aSize', new THREE.BufferAttribute(sz, 1));
-    g.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-    trailMat = new THREE.ShaderMaterial({
-        uniforms: { uTime: { value: 0 }, uPx: { value: renderer.getPixelRatio() }, uOpacity: { value: 0 } },
-        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
-        vertexShader: `attribute float aAng; attribute float aRad; attribute float aY; attribute float aTilt;
-            attribute float aSpeed; attribute float aSize; attribute vec3 aColor;
-            uniform float uTime; uniform float uPx; uniform float uOpacity; varying vec3 vC; varying float vA;
-            void main(){
-                // 每个粒子沿自己的椭圆轨道流动，整条环只靠 uTime 驱动
-                float a = aAng + uTime * aSpeed;
-                vec3 p = vec3(cos(a) * aRad, aY + sin(a) * aTilt, sin(a) * aRad);
-                vec4 mv = modelViewMatrix * vec4(p, 1.0);
-                gl_Position = projectionMatrix * mv;
-                gl_PointSize = aSize * uPx * (70.0 / -mv.z);
-                vC = aColor;
-                vA = uOpacity * (0.45 + 0.55 * sin(uTime * 1.6 + aAng * 6.0));
-            }`,
-        fragmentShader: `varying vec3 vC; varying float vA;
-            void main(){
-                vec2 c = gl_PointCoord - 0.5; float d = length(c);
-                float a = pow(smoothstep(0.5, 0.0, d), 2.6) * vA;
-                gl_FragColor = vec4(vC * a, a);
-            }`
-    });
-    const pts = new THREE.Points(g, trailMat);
-    pts.frustumCulled = false;
-    pts.position.y = -3;
-    scene.add(pts);
 }
 
 function buildBeams() {
@@ -1056,7 +1055,14 @@ function animate() {
     dustMat.uniforms.uBurst.value *= Math.max(0, 1 - dt * 2.4);
     starMat.uniforms.uTime.value = uTime;
     if (snowMat) snowMat.uniforms.uTime.value = uTime;
-    if (trailMat) trailMat.uniforms.uTime.value = uTime;
+    nebulaSprites.forEach(s => {
+        const ph = s.userData.ph;
+        s.position.x = s.userData.bx + Math.sin(uTime * 0.03 + ph) * 16;
+        s.position.y = s.userData.by + Math.cos(uTime * 0.024 + ph) * 9;
+        s.material.opacity = s.userData.baseOp * (0.75 + 0.25 * Math.sin(uTime * 0.16 + ph));
+    });
+    trailMats.forEach(m => { m.uniforms.uTime.value = uTime; });
+    trailMeshes.forEach(m => { m.rotation.y += (m.userData.spin || 0) * dt; });   // 水平环先自转，再被 rotation.x 倾斜
     galaxy.rotation.z += 0.045 * dt;
     galaxyMat.uniforms.uTime.value = uTime;
     galaxyMat.uniforms.uOpacity.value += ((STATE.mode === 'TEXT' ? 0.18 : 1) - galaxyMat.uniforms.uOpacity.value) * Math.min(1, dt * 2.5);
@@ -1133,7 +1139,7 @@ function animate() {
     // 视觉增强层：落雪 / 星轨 / 地雾 / 前景散景，按模式淡入淡出，避免干扰看照片和字幕
     const calm = STATE.mode === 'TEXT' ? 0.25 : (STATE.mode === 'FOCUS' ? 0.4 : 1);
     if (snowMat) snowMat.uniforms.uOpacity.value += (0.6 * calm - snowMat.uniforms.uOpacity.value) * Math.min(1, dt * 2);
-    if (trailMat) trailMat.uniforms.uOpacity.value += ((STATE.mode === 'TEXT' ? 0.1 : STATE.mode === 'FOCUS' ? 0.18 : 0.55) - trailMat.uniforms.uOpacity.value) * Math.min(1, dt * 2);
+    trailMats.forEach(m => { m.uniforms.uOpacity.value += ((STATE.mode === 'TEXT' ? 0.1 : STATE.mode === 'FOCUS' ? 0.18 : 0.8) - m.uniforms.uOpacity.value) * Math.min(1, dt * 2); });
     if (mistSprite) mistSprite.material.opacity += ((STATE.mode === 'TREE' ? 0.16 : 0.03) - mistSprite.material.opacity) * Math.min(1, dt * 2);
     if (bokehMesh) bokehMesh.material.opacity += (((STATE.mode === 'TREE' || STATE.mode === 'SCATTER') ? 0.15 : 0) - bokehMesh.material.opacity) * Math.min(1, dt * 2);
     if (beamGroup) beamGroup.children.forEach(s => {
@@ -1231,7 +1237,7 @@ window.updateSpeed = function (v) {
 };
 
 /* ---------- 手势（可选，需 HTTPS 或 localhost） ---------- */
-let handLandmarker = null, video = null, gestureBusy = false, lastGesture = 0;
+let handLandmarker = null, video = null, gestureBusy = false, lastGesture = 0, detectCost = 0;
 let gestureStream = null, gestureTimer = null;
 const HAND = {
     vx: 0, vy: 0, until: 0, prev: null,
@@ -1263,6 +1269,7 @@ window.disableGesture = function () {
     if (gestureStream) { gestureStream.getTracks().forEach(t => t.stop()); gestureStream = null; }
     if (video) { video.srcObject = null; video.remove(); video = null; }
     resetHandState();
+    setRenderQuality(true);
     const chip = document.getElementById('hand-chip'); if (chip) chip.classList.remove('on');
     const guide = document.getElementById('hand-guide'); if (guide) guide.classList.remove('on');
     setGestureLabel('手势');
@@ -1273,6 +1280,18 @@ window.toggleGesture = function () {
     if (gestureBusy) { toast('手势正在加载…'); return; }
     enableGesture();
 };
+// 手机上手势推理和三维渲染抢同一个 GPU：开启手势时轻微降低渲染分辨率，关闭后恢复
+function setRenderQuality(full) {
+    if (!IS_MOBILE || !renderer) return;
+    const ratio = Math.min(window.devicePixelRatio || 1, full ? 1.6 : 1.38);
+    renderer.setPixelRatio(ratio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    composer.setSize(window.innerWidth, window.innerHeight);
+    dustMat.uniforms.uPx.value = ratio;
+    starMat.uniforms.uPx.value = ratio;
+    if (snowMat) snowMat.uniforms.uPx.value = ratio;
+    trailMats.forEach(m => { m.uniforms.uPx.value = ratio; });
+}
 window.enableGesture = async function () {
     if (handLandmarker || gestureBusy) return;
     if (!window.isSecureContext) { toast('摄像头需要 HTTPS 或 localhost'); return; }
@@ -1287,7 +1306,7 @@ window.enableGesture = async function () {
         video.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1';
         document.body.appendChild(video);
         // 手机上用更低分辨率，推理更快、更省电
-        gestureStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: IS_MOBILE ? 480 : 640, height: IS_MOBILE ? 360 : 480 }, audio: false });
+        gestureStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: IS_MOBILE ? 320 : 640, height: IS_MOBILE ? 240 : 480 }, audio: false });
         video.srcObject = gestureStream;
         try { await video.play(); } catch (e) { setTimeout(() => video.play().catch(() => {}), 300); }
         const mp = await import('./vendor/mediapipe/vision_bundle.mjs');
@@ -1300,14 +1319,22 @@ window.enableGesture = async function () {
         catch (e) { handLandmarker = await make('CPU'); }
         setGestureLabel('手势中');
         setHandChip('✋ 手势 v2 已开启');
+        setRenderQuality(false);   // 推理与渲染共用 GPU，先让出一点分辨率换流畅
         startHandAim();
         const guide = document.getElementById('hand-guide');
         if (guide) { guide.classList.add('on'); clearTimeout(guide._t); guide._t = setTimeout(() => guide.classList.remove('on'), 7000); }
         toast('手势已开启：食指指向照片，停留即可放大');
         const loop = () => {
             if (!handLandmarker) return;
+            const t0 = performance.now();
             detectGesture();
-            gestureTimer = setTimeout(loop, IS_MOBILE ? 140 : 90);
+            const cost = performance.now() - t0;
+            detectCost += (cost - detectCost) * 0.25;   // 推理耗时滑动平均
+            let gap = IS_MOBILE ? 170 : 90;
+            // 设备推理偏慢时主动降频，宁可少几帧识别也不让画面掉帧
+            if (IS_MOBILE && detectCost > 85) gap = 240;
+            else if (IS_MOBILE && !HAND.active) gap = 210;
+            gestureTimer = setTimeout(loop, gap);
         };
         loop();
     } catch (e) {
@@ -1318,11 +1345,12 @@ window.enableGesture = async function () {
         gestureStream = null;
         if (video) { video.remove(); video = null; }
         handLandmarker = null;
+        setRenderQuality(true);
     }
     gestureBusy = false;
 };
 function detectGesture() {
-    if (!handLandmarker || !video || video.readyState < 2) return;
+    if (!handLandmarker || !video || video.readyState < 2 || document.hidden) return;
     const now = performance.now();
     let lm; try { lm = handLandmarker.detectForVideo(video, now).landmarks[0]; } catch (e) { return; }
     if (!lm) {
@@ -1600,7 +1628,7 @@ function bindEvents() {
         dustMat.uniforms.uPx.value = renderer.getPixelRatio();
         starMat.uniforms.uPx.value = renderer.getPixelRatio();
         if (snowMat) snowMat.uniforms.uPx.value = renderer.getPixelRatio();
-        if (trailMat) trailMat.uniforms.uPx.value = renderer.getPixelRatio();
+        trailMats.forEach(m => { m.uniforms.uPx.value = renderer.getPixelRatio(); });
         if (STATE.mode === 'TEXT') buildTextTargets();
     });
     window.addEventListener('keydown', e => {
@@ -1635,7 +1663,13 @@ function bindEvents() {
         setMode('TREE');
         toast('已替换为 ' + files.length + ' 张照片 🎁');
     });
-    document.addEventListener('pointerdown', () => { if (!window.__shotTimer) { window.__shotTimer = setInterval(() => { if (STATE.mode !== 'TEXT') { spawnShootingStar(); if (Math.random() < 0.4) spawnShootingStar(); } }, 2400); } }, { once: true });
+    document.addEventListener('pointerdown', function startMeteors() {
+        const schedule = () => setTimeout(() => {
+            if (STATE.mode !== 'TEXT' && !document.hidden) spawnShootingStar();
+            schedule();
+        }, 6000 + Math.random() * 6000);
+        schedule();
+    }, { once: true });
 }
 
 /* ---------- 启动 ---------- */
