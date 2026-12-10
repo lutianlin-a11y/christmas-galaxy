@@ -466,6 +466,8 @@ function framedTexture(img, caption) {
 
 function addPhoto(src, caption) {
     const img = new Image();
+    img.decoding = 'async';
+    img.onerror = () => console.warn('照片加载失败', src);
     img.onload = () => {
         const { tex, aspect } = framedTexture(img, caption || '2026 · 旅行日记');
         const w = 3.2, h = w / aspect;
@@ -606,8 +608,16 @@ function buildTextTargets() {
     const x = c.getContext('2d', { willReadFrequently: true });
     x.fillStyle = '#000'; x.fillRect(0, 0, c.width, c.height);
     x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
-    if (portrait) { x.font = 'bold 200px Georgia, serif'; x.fillText('Merry', 500, 150); x.font = 'bold 245px Georgia, serif'; x.fillText('Christmas', 500, 400); }
-    else { x.font = 'bold 205px Georgia, serif'; x.fillText('Merry Christmas', 800, 168); }
+    // 先按画布宽度自动缩小字号，保证整行字母完整，不会被画布边缘裁掉半个字
+    const fitText = (text, base, y) => {
+        let s = base;
+        x.font = 'bold ' + s + 'px Georgia, serif';
+        const maxW = c.width * 0.9, w = x.measureText(text).width;
+        if (w > maxW) { s = Math.max(40, Math.floor(s * maxW / w)); x.font = 'bold ' + s + 'px Georgia, serif'; }
+        x.fillText(text, c.width / 2, y);
+    };
+    if (portrait) { fitText('Merry', 200, 150); fitText('Christmas', 245, 410); }
+    else { fitText('Merry Christmas', 205, 168); }
     const d = x.getImageData(0, 0, c.width, c.height).data, step = 5, raw = [];
     for (let py = 0; py < c.height; py += step) for (let px = 0; px < c.width; px += step) {
         if (d[(py * c.width + px) * 4] > 100) raw.push([px / c.width - 0.5, (0.5 - py / c.height) * (c.height / c.width)]);
@@ -743,6 +753,70 @@ function buildTextHalo() {
     mainGroup.add(textHalo);
 }
 
+/* ---------- 远空极光（阿尔卑斯式极光帷幕） ---------- */
+let auroraGroup = null; const auroraMats = [];
+const AURORA_Z = -170;
+function buildAurora() {
+    auroraGroup = new THREE.Group();
+    const layers = IS_MOBILE ? 2 : 3;
+    for (let i = 0; i < layers; i++) {
+        const mat = new THREE.ShaderMaterial({
+            uniforms: { uTime: { value: 0 }, uOpacity: { value: 1 }, uSeed: { value: 1.7 + i * 7.31 } },
+            transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+            vertexShader: `uniform float uTime; uniform float uSeed; varying vec2 vUv;
+                void main(){
+                    vUv = uv;
+                    vec3 p = position;
+                    // 沿宽度方向把平面折成飘带，缓慢起伏
+                    float a = uv.x * 6.2831853 * 1.15 + uSeed;
+                    p.z += sin(a) * 0.085 + sin(a * 2.7 + uTime * 0.21) * 0.045 + sin(a * 5.3 - uTime * 0.13 + uSeed) * 0.02;
+                    p.y += sin(a * 1.7 + uTime * 0.17 + uSeed) * 0.03;
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+                }`,
+            fragmentShader: `uniform float uTime; uniform float uOpacity; uniform float uSeed; varying vec2 vUv;
+                float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+                float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+                    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }
+                float fbm(vec2 p){ float v = 0.0, a = 0.5; for (int i = 0; i < 3; i++) { v += a * noise(p); p *= 2.03; a *= 0.5; } return v; }
+                void main(){
+                    float x = vUv.x, y = vUv.y;
+                    float rays = fbm(vec2(x * 34.0 + uSeed, uTime * 0.18 + uSeed));         // 竖向光柱
+                    float fine = fbm(vec2(x * 90.0 - uTime * 0.12, uSeed * 5.0));          // 细密光丝
+                    float band = 0.3 + 0.7 * fbm(vec2(x * 8.0 - uTime * 0.05, uSeed * 3.0)); // 大尺度明暗带
+                    float edge = 0.14 + 0.16 * fbm(vec2(x * 5.0 + uTime * 0.08, uSeed));     // 被扰动的下缘
+                    float h = (y - edge) / (1.0 - edge);
+                    float vert = smoothstep(0.0, 0.05, h) * exp(-max(h, 0.0) * 1.6);          // 下亮上虚
+                    float a = vert * (0.25 + 1.25 * pow(rays, 2.2)) * (0.7 + 0.6 * fine) * band;
+                    a *= smoothstep(0.0, 0.16, x) * smoothstep(1.0, 0.84, x);                  // 左右淡出，看不到边界
+                    vec3 cLow = vec3(0.16, 1.0, 0.55), cMid = vec3(0.2, 0.75, 1.0), cTop = vec3(0.82, 0.32, 0.98);
+                    vec3 col = mix(cLow, cMid, smoothstep(0.04, 0.32, h));
+                    col = mix(col, cTop, smoothstep(0.2, 0.62, h));
+                    a *= uOpacity * 0.8;
+                    gl_FragColor = vec4(col * a, a);
+                }`
+        });
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 160, 1), mat);
+        m.frustumCulled = false;
+        auroraGroup.add(m);
+        auroraMats.push(mat);
+    }
+    scene.add(auroraGroup);
+    layoutAurora();
+}
+function layoutAurora() {
+    if (!auroraGroup) return;
+    const dist = camera.position.z - AURORA_Z;
+    const visH = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * dist, visW = visH * camera.aspect;
+    const portrait = camera.aspect < 1;
+    auroraGroup.position.set(0, camera.position.y + visH * (portrait ? 0.3 : 0.28), AURORA_Z);
+    auroraGroup.children.forEach((m, i) => {
+        const w = visW * (1.5 + i * 0.22), h = visH * (0.56 - i * 0.05);
+        m.scale.set(w, h, w * 0.3);
+        m.position.set((i - 1) * visW * 0.08, i * visH * 0.045, -i * 16);
+        m.rotation.x = -0.16 - i * 0.05;
+    });
+}
+
 /* ---------- 后期 ---------- */
 function buildPost() {
     composer = new EffectComposer(renderer);
@@ -818,6 +892,10 @@ function animate() {
 
     textHalo.material.opacity += ((STATE.mode === 'TEXT' ? 0.16 : 0) - textHalo.material.opacity) * Math.min(1, dt * 2.4);
     textHalo.material.rotation += 0.05 * dt;
+
+    // 远空极光：看字幕/看照片时压暗，避免抢画面
+    const skyTarget = STATE.mode === 'TEXT' ? 0.22 : (STATE.mode === 'FOCUS' ? 0.3 : 1);
+    auroraMats.forEach(m => { m.uniforms.uTime.value = uTime; m.uniforms.uOpacity.value += (skyTarget - m.uniforms.uOpacity.value) * Math.min(1, dt * 2); });
     const ribbonTarget = STATE.mode === 'TREE' ? 1 : (STATE.mode === 'TEXT' ? 0.03 : 0.12);
     ribbonGroup.children.forEach(r => {
         const u = r.material.uniforms;
@@ -879,11 +957,18 @@ function initMusic() {
     bgmAudio.loop = true;
     bgmAudio.preload = 'auto';
     bgmAudio.playsInline = true;
+    bgmAudio.setAttribute('playsinline', ''); bgmAudio.setAttribute('webkit-playsinline', '');
     bgmAudio.volume = 1;
     if ('preservesPitch' in bgmAudio) bgmAudio.preservesPitch = true;
     bgmAudio.playbackRate = MUSIC.rate;
-    const speedLabel = () => document.getElementById('music-status').textContent = 'Last Christmas · ' + Math.round(bgmAudio.playbackRate * 100) + '% 速度 · 原始音轨';
+    const statusEl = document.getElementById('music-status');
+    const speedLabel = () => statusEl.textContent = 'Last Christmas · ' + Math.round(bgmAudio.playbackRate * 100) + '% 速度 · 原始音轨';
     if (bgmAudio.readyState >= 1) speedLabel(); else bgmAudio.addEventListener('loadedmetadata', speedLabel, { once: true });
+    // 加载状态与失败提示，避免手机上“点了没反应又不知道原因”
+    statusEl.textContent = 'Last Christmas · 加载中…';
+    bgmAudio.addEventListener('canplay', () => { if (!isMusicPlaying) speedLabel(); }, { once: true });
+    bgmAudio.addEventListener('error', () => { statusEl.textContent = '音乐加载失败，请检查网络后刷新'; }, { once: true });
+    bgmAudio.load();
     document.addEventListener('pointerdown', function once() { if (!isMusicPlaying) startMusic(); }, { once: true });
 }
 
@@ -912,17 +997,20 @@ function setHandChip(text) {
 window.enableGesture = async function () {
     if (handLandmarker || gestureBusy) return;
     if (!window.isSecureContext) { toast('摄像头需要 HTTPS 或 localhost'); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast('当前浏览器不支持摄像头，请用系统浏览器（Safari/Chrome）打开'); return; }
     gestureBusy = true;
     const label = document.getElementById('mgesture-label');
     if (label) label.textContent = '加载中';
     try {
         video = document.createElement('video');
         video.playsInline = true; video.muted = true; video.autoplay = true;
-        // 只作为手势识别输入：放到屏幕外并透明，不显示人脸画面
-        video.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+        video.setAttribute('playsinline', ''); video.setAttribute('webkit-playsinline', '');
+        // 只作为手势识别输入：缩到 2px 留在视口内（部分手机浏览器会暂停屏幕外的视频解码）
+        video.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1';
         document.body.appendChild(video);
         const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640, height: 480 }, audio: false });
-        video.srcObject = stream; await video.play();
+        video.srcObject = stream;
+        try { await video.play(); } catch (e) { setTimeout(() => video.play().catch(() => {}), 300); }
         const mp = await import('./vendor/mediapipe/vision_bundle.mjs');
         const fileset = await mp.FilesetResolver.forVisionTasks('./vendor/mediapipe/wasm');
         handLandmarker = await mp.HandLandmarker.createFromOptions(fileset, { baseOptions: { modelAssetPath: './vendor/mediapipe/hand_landmarker.task' }, runningMode: 'VIDEO', numHands: 1 });
@@ -1061,6 +1149,7 @@ function pickPhoto(cx, cy) {
 function bindEvents() {
     window.addEventListener('resize', () => {
         fitCamera();
+        layoutAurora();
         renderer.setSize(window.innerWidth, window.innerHeight);
         composer.setSize(window.innerWidth, window.innerHeight);
         dustMat.uniforms.uPx.value = renderer.getPixelRatio();
@@ -1106,6 +1195,7 @@ function bindEvents() {
 async function init() {
     initThree();
     buildSky();
+    buildAurora();
     buildDust();
     buildOrnaments();
     buildTopStar();
@@ -1122,6 +1212,8 @@ async function init() {
         if (Array.isArray(saved) && saved.length) { photoStore = saved; saved.forEach(u => addPhoto(u, '2026 · 旅行日记')); }
         else loadGallery();
     } catch (e) { console.warn(e); loadGallery(); }
+    // 兜底：部分手机浏览器读不到本地相册数据时，3 秒后自动补回内置照片
+    setTimeout(() => { if (!photos.length) loadGallery(); }, 3000);
     initMusic();
     animate();
     setTimeout(() => document.getElementById('loader').classList.add('hide'), 350);
