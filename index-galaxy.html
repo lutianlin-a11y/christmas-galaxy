@@ -55,6 +55,9 @@
     @keyframes btnPulse { 50% { border-color: #ffd97a; box-shadow: 0 0 22px rgba(255,215,120,.6); } }
     #burst-fab { display: none; position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(86px + env(safe-area-inset-bottom)); z-index: 30; padding: 11px 20px; border-radius: 999px; border: 1px solid rgba(255,217,122,.8); background: linear-gradient(180deg, rgba(70,54,20,.96), rgba(20,26,44,.96)); color: #ffe9b8; font-size: 13px; letter-spacing: .08em; box-shadow: 0 8px 26px rgba(0,0,0,.5), 0 0 20px rgba(255,215,120,.28); }
     body.text-mode #burst-fab { display: block; }
+    #hand-chip { display: none; position: fixed; right: 12px; bottom: calc(96px + env(safe-area-inset-bottom)); z-index: 60; padding: 6px 12px; border-radius: 999px; font-size: 11px; letter-spacing: .08em; color: #ffe9b8; background: rgba(8,14,30,.86); border: 1px solid rgba(230,201,138,.45); pointer-events: none; }
+    #hand-chip.on { display: block; }
+    @media (min-width: 761px) and (hover: hover) { #hand-chip { bottom: 12px; } }
 
     @media (max-width: 760px), (hover: none) and (pointer: coarse) {
         #mobile-bar { display: flex; }
@@ -118,13 +121,14 @@
 </div>
 
 <div id="mobile-bar">
-    <button class="mbtn" onclick="setMode('TEXT')"><b>🎬</b><span>字幕</span></button>
+    <button class="mbtn" id="mbtn-mode" onclick="toggleModeBtn()"><b>🎬</b><span>字幕</span></button>
     <button class="mbtn" onclick="openAlbum()"><b>🎁</b><span>换照片</span></button>
-    <button class="mbtn" onclick="enableGesture()"><b>✋</b><span>手势</span></button>
+    <button class="mbtn" id="mbtn-gesture" onclick="enableGesture()"><b>✋</b><span id="mgesture-label">手势</span></button>
     <button class="mbtn" onclick="toggleMusicPlay()"><b>♪</b><span>音乐</span></button>
     <button class="mbtn" onclick="shareLink()"><b>↗</b><span>分享</span></button>
 </div>
 <button id="burst-fab" onclick="burstText()">💥 点这里炸开</button>
+<div id="hand-chip">✋ 手势已开启</div>
 
 <div id="gesture-hint">拖动旋转 · 双指缩放 · 点击相框放大</div>
 <div id="toast"></div>
@@ -540,10 +544,18 @@ window.setMode = function (mode) {
     }
     if (renderer) renderer.toneMappingExposure = 1.0;
     if (IS_MOBILE && STATE.sheet) toggleSheet();
+    syncMobileModeBtn();
     refreshHint();
 };
+function syncMobileModeBtn() {
+    const b = document.getElementById('mbtn-mode'); if (!b) return;
+    const icon = b.querySelector('b'), txt = b.querySelector('span');
+    if (STATE.mode === 'TEXT') { icon.textContent = '🎄'; txt.textContent = '圣诞树'; }
+    else { icon.textContent = '🎬'; txt.textContent = '字幕'; }
+}
+window.toggleModeBtn = function () { setMode(STATE.mode === 'TEXT' ? 'TREE' : 'TEXT'); };
 function refreshHint() {
-    const map = { TREE: '拖动旋转 · 双指缩放 · 点击相框放大', SCATTER: '星云形态 · 拖动旋转', TEXT: '点击画面让字幕炸开 · 拖动可旋转', FOCUS: '再点一下相框返回' };
+    const map = { TREE: '拖动旋转 · 双指缩放 · 点击相框放大', SCATTER: '星云形态 · 拖动旋转', TEXT: '点击画面让字幕炸开 · 拖动可旋转 · 点「🎄」回圣诞树', FOCUS: '再点一下相框返回' };
     document.getElementById('gesture-hint').textContent = map[STATE.mode] || '';
 }
 window.toast = function (msg) {
@@ -760,8 +772,17 @@ function animate() {
     riserMat.uniforms.uTime.value = uTime;
     riserMat.uniforms.uOpacity.value += ((STATE.mode === 'TEXT' ? 0.2 : 1) - riserMat.uniforms.uOpacity.value) * Math.min(1, dt * 2.5);
 
-    if (STATE.mode === 'TREE') { STATE.rot.y += (IS_MOBILE ? 0 : 0.055) * dt; STATE.rot.x += (0 - STATE.rot.x) * 2 * dt; }
+    if (STATE.mode === 'TREE') {
+        if (IS_MOBILE) { if (now >= HAND.until) STATE.rot.x += (0 - STATE.rot.x) * 2 * dt; }
+        else { STATE.rot.y += 0.055 * dt; if (now >= HAND.until) STATE.rot.x += (0 - STATE.rot.x) * 2 * dt; }
+    }
     else if (STATE.mode === 'SCATTER') { STATE.rot.y += 0.08 * dt; }
+    // 手势惯性：每次识别到的手掌位移转成平滑旋转，避免一跳一跳
+    if (now < HAND.until) {
+        const f = (HAND.until - now) / 280;
+        STATE.rot.y += HAND.vx * dt * f;
+        STATE.rot.x = Math.max(-0.7, Math.min(0.7, STATE.rot.x + HAND.vy * dt * f));
+    }
     mainGroup.rotation.set(STATE.rot.x, STATE.rot.y, 0);
     mainGroup.updateMatrixWorld();
     invM.copy(mainGroup.matrixWorld).invert();
@@ -883,28 +904,35 @@ window.updateSpeed = function (v) {
 
 /* ---------- 手势（可选，需 HTTPS 或 localhost） ---------- */
 let handLandmarker = null, video = null, gestureBusy = false, lastGesture = 0;
+const HAND = { vx: 0, vy: 0, until: 0, prev: null };
+function setHandChip(text) {
+    const c = document.getElementById('hand-chip'); if (!c) return;
+    c.textContent = text; c.classList.add('on');
+}
 window.enableGesture = async function () {
     if (handLandmarker || gestureBusy) return;
     if (!window.isSecureContext) { toast('摄像头需要 HTTPS 或 localhost'); return; }
     gestureBusy = true;
-    const btn = document.getElementById('btn-gesture');
-    if (btn) btn.textContent = '⏳ 手势加载中';
+    const label = document.getElementById('mgesture-label');
+    if (label) label.textContent = '加载中';
     try {
         video = document.createElement('video');
         video.playsInline = true; video.muted = true; video.autoplay = true;
-        video.style.cssText = 'position:fixed;right:12px;bottom:' + (IS_MOBILE ? 96 : 12) + 'px;width:112px;height:84px;object-fit:cover;border-radius:10px;border:1px solid rgba(230,201,138,.5);z-index:60;transform:scaleX(-1);display:none';
+        // 只作为手势识别输入：放到屏幕外并透明，不显示人脸画面
+        video.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
         document.body.appendChild(video);
         const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640, height: 480 }, audio: false });
-        video.srcObject = stream; await video.play(); video.style.display = 'block';
+        video.srcObject = stream; await video.play();
         const mp = await import('./vendor/mediapipe/vision_bundle.mjs');
         const fileset = await mp.FilesetResolver.forVisionTasks('./vendor/mediapipe/wasm');
         handLandmarker = await mp.HandLandmarker.createFromOptions(fileset, { baseOptions: { modelAssetPath: './vendor/mediapipe/hand_landmarker.task' }, runningMode: 'VIDEO', numHands: 1 });
-        if (btn) btn.textContent = '✋ 手势已开启';
-        toast('张开手掌=星云 · 握拳=圣诞树 · 捏合=抓照片');
-        setInterval(detectGesture, IS_MOBILE ? 130 : 90);
+        if (label) label.textContent = '手势中';
+        setHandChip('✋ 移动手掌旋转');
+        toast('移动手掌=旋转 · 握拳=圣诞树 · 剪刀手=星云 · 捏合=抓照片');
+        setInterval(detectGesture, IS_MOBILE ? 120 : 80);
     } catch (e) {
         console.warn(e);
-        if (btn) btn.textContent = '✋ 手势不可用';
+        if (label) label.textContent = '不可用';
         toast('手势不可用：请允许相机权限（微信内可能被限制）');
         if (video) video.style.display = 'none';
     }
@@ -912,16 +940,38 @@ window.enableGesture = async function () {
 };
 function detectGesture() {
     if (!handLandmarker || !video || video.readyState < 2) return;
-    const now = performance.now(); if (now - lastGesture < 400) return;
+    const now = performance.now();
     let lm; try { lm = handLandmarker.detectForVideo(video, now).landmarks[0]; } catch (e) { return; }
-    if (!lm) return;
-    const up = (a, b) => lm[a].y < lm[b].y;
-    let open = 0; if (up(8, 6)) open++; if (up(12, 10)) open++; if (up(16, 14)) open++; if (up(20, 18)) open++;
+    if (!lm) { HAND.prev = null; HAND.until = 0; return; }
+    const up = (a, b) => lm[a].y < lm[b].y - 0.02;
+    const idx = up(8, 6), mid = up(12, 10), rng = up(16, 14), pky = up(20, 18);
+    const open = (idx ? 1 : 0) + (mid ? 1 : 0) + (rng ? 1 : 0) + (pky ? 1 : 0);
+    // 1) 张开手掌：跟着手掌左右/上下移动实时旋转（镜像方向，手往右树往右转）
+    if (open >= 4) {
+        const px = (lm[0].x + lm[5].x + lm[17].x) / 3, py = (lm[0].y + lm[5].y + lm[17].y) / 3;
+        const mx = 1 - px;
+        if (HAND.prev) {
+            const dx = mx - HAND.prev.x, dy = py - HAND.prev.y;
+            if (Math.abs(dx) > 0.003 || Math.abs(dy) > 0.003) {
+                HAND.vx = dx * 44; HAND.vy = dy * 26; HAND.until = now + 280;
+                setHandChip('✋ 旋转中');
+            }
+        }
+        HAND.prev = { x: mx, y: py };
+        return;   // 手掌模式下只旋转，不切换形态
+    }
+    HAND.prev = null; HAND.until = 0;
+    // 2) 形态手势（带节流，避免误触）
+    if (now - lastGesture < 650) return;
     const pinch = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
-    const g = pinch < 0.045 && open >= 2 ? 'PINCH' : (open >= 3 ? 'SCATTER' : (open <= 1 ? 'TREE' : null));
-    if (!g || g === STATE.gesture) return;
-    STATE.gesture = g; lastGesture = now;
-    if (g === 'PINCH') grabPhoto(); else setMode(g);
+    let g = null;
+    if (pinch < 0.045 && open >= 2) g = 'PINCH';          // OK 手势：拇指食指相捏
+    else if (idx && mid && !rng && !pky) g = 'SCATTER';   // 剪刀手
+    else if (open === 0) g = 'TREE';                       // 握拳
+    if (!g) return;
+    lastGesture = now;
+    if (g === 'PINCH') { setHandChip('✋ 抓照片'); grabPhoto(); }
+    else { setHandChip(g === 'TREE' ? '✋ 圣诞树' : '✋ 星云'); setMode(g); }
 }
 
 /* ---------- 输入：拖动旋转 / 捏合缩放 / 点击相框 ---------- */
@@ -954,7 +1004,7 @@ function detectGesture() {
         if (tap && p && tap.id === e.pointerId) {
             const moved = Math.hypot(p.x - tap.x, p.y - tap.y), quick = Date.now() - tap.t < 800;
             tap = null;
-            if (moved < 12 && quick) {
+            if (moved < (IS_MOBILE ? 22 : 12) && quick) {
                 if (STATE.mode === 'TEXT') burstText();
                 else pickPhoto(e.clientX, e.clientY);
             }
@@ -981,14 +1031,28 @@ function clearPhotos() {
     photos.length = 0;
 }
 
-function pickPhoto(cx, cy) {    if (!photos.length) return;
+function pickPhoto(cx, cy) {
+    if (!photos.length) return;
     const rect = renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
     const ray = new THREE.Raycaster(); ray.setFromCamera(ndc, camera);
     const hits = ray.intersectObjects(photos.map(p => p.mesh), false);
-    if (!hits.length) return;
-    const p = photos.find(q => q.mesh === hits[0].object);
-    if (!p) return;
+    let p = hits.length ? photos.find(q => q.mesh === hits[0].object) : null;
+    if (!p) {
+        // 手指粗容易点偏：按屏幕距离找最近的一张，误差范围内也算点中
+        const maxPx = IS_MOBILE ? 82 : 52;
+        let best = maxPx;
+        photos.forEach(q => {
+            if (STATE.mode === 'FOCUS' && STATE.focus !== q) return;
+            const v = q.mesh.position.clone().project(camera);
+            if (v.z > 1) return;
+            const sx = rect.left + (v.x * 0.5 + 0.5) * rect.width;
+            const sy = rect.top + (-v.y * 0.5 + 0.5) * rect.height;
+            const d = Math.hypot(sx - cx, sy - cy);
+            if (d < best) { best = d; p = q; }
+        });
+    }
+    if (!p) { if (STATE.mode === 'FOCUS') setMode('TREE'); return; }
     if (STATE.mode === 'FOCUS' && STATE.focus === p) { setMode('TREE'); return; }
     setMode('FOCUS'); STATE.focus = p;
 }
