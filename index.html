@@ -25,6 +25,8 @@
     html, body { width: 100%; height: 100%; overflow: hidden; background: var(--ink); color: #e9eefb; font-family: "Avenir Next", "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-tap-highlight-color: transparent; }
     #canvas-container { position: fixed; inset: 0; z-index: 1; touch-action: none; }
     #vignette { position: fixed; inset: 0; z-index: 2; pointer-events: none; background: radial-gradient(ellipse at 50% 46%, rgba(0,0,0,0) 42%, rgba(2,5,14,.5) 78%, rgba(1,3,9,.86) 100%); }
+    /* 微信抓取用的静态缩略图：真实存在于 DOM 且尺寸 ≥300px，但不使用 display:none，避免被爬虫忽略 */
+    #share-thumb { position: fixed; left: 0; top: 0; width: 320px; height: 320px; opacity: .001; pointer-events: none; z-index: 0; }
     #loader { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; background: var(--ink); transition: opacity .9s ease; }
     #loader.hide { opacity: 0; pointer-events: none; }
     .loader-ring { width: 46px; height: 46px; border-radius: 50%; border: 1.5px solid rgba(230,201,138,.25); border-top-color: var(--gold); animation: spin 1.1s linear infinite; }
@@ -100,6 +102,8 @@
 </script>
 </head>
 <body>
+<!-- 微信聊天/朋友圈的链接缩略图只认页面里第一张静态图片，这张就是给它抓的 -->
+<img id="share-thumb" src="./assets/share-thumb.jpg" alt="星穹圣诞树 · Merry Christmas" width="320" height="320" decoding="async">
 <div id="canvas-container"></div>
 <div id="vignette"></div>
 
