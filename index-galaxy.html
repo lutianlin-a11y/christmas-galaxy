@@ -704,19 +704,30 @@ async function buildPoster() {
     const c = document.createElement('canvas');
     c.width = W; c.height = H;
     const x = c.getContext('2d');
-    // 同一帧内先渲染再取图，避免 WebGL 绘制缓冲被清空
-    composer.render();
+    // 海报固定用干净的圣诞树形态：先回到树，等聚拢动画走完
+    if (STATE.mode !== 'TREE') {
+        setMode('TREE');
+        await new Promise(r => setTimeout(r, 760));
+    }
+    // 同一帧内先渲染再取图，避免 WebGL 绘制缓冲被清空；期间临时隐藏拍立得照片
+    const vis = photos.map(p => p.mesh.visible);
+    photos.forEach(p => { p.mesh.visible = false; });
     const gl = renderer.domElement;
-    const s = Math.max(W / gl.width, H / gl.height);
-    const dw = gl.width * s, dh = gl.height * s;
-    x.fillStyle = '#03060f'; x.fillRect(0, 0, W, H);
-    x.drawImage(gl, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    try {
+        composer.render();
+        const s = Math.max(W / gl.width, H / gl.height);
+        const dw = gl.width * s, dh = gl.height * s;
+        x.fillStyle = '#03060f'; x.fillRect(0, 0, W, H);
+        x.drawImage(gl, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    } finally {
+        photos.forEach((p, i) => { p.mesh.visible = vis[i]; });
+    }
     // 顶部 / 底部压暗，保证文字可读
     let g = x.createLinearGradient(0, 0, 0, 470);
     g.addColorStop(0, 'rgba(3,6,15,.8)'); g.addColorStop(1, 'rgba(3,6,15,0)');
     x.fillStyle = g; x.fillRect(0, 0, W, 470);
     g = x.createLinearGradient(0, H - 860, 0, H);
-    g.addColorStop(0, 'rgba(3,6,15,0)'); g.addColorStop(0.35, 'rgba(3,6,15,.6)'); g.addColorStop(0.72, 'rgba(3,6,15,.9)'); g.addColorStop(1, 'rgba(3,6,15,.98)');
+    g.addColorStop(0, 'rgba(3,6,15,0)'); g.addColorStop(0.35, 'rgba(3,6,15,.45)'); g.addColorStop(0.72, 'rgba(3,6,15,.78)'); g.addColorStop(1, 'rgba(3,6,15,.92)');
     x.fillStyle = g; x.fillRect(0, H - 860, W, 860);
     // 标题
     x.textAlign = 'center'; x.textBaseline = 'middle';
@@ -733,16 +744,16 @@ async function buildPoster() {
     if (bless && bless !== 'Merry Christmas') {
         x.fillStyle = 'rgba(255,243,214,.94)';
         x.font = '40px "PingFang SC", "Microsoft YaHei", serif';
-        x.fillText(bless.slice(0, 24), W / 2, 1000);
+        x.fillText(bless.slice(0, 24), W / 2, 950);
     }
     // 二维码
     let qr = null;
     try { qr = await loadImage('./assets/qr.png'); } catch (e) {}
-    const qs = 224, qx = (W - qs) / 2, qy = 1120;
+    const qs = 284, qx = (W - qs) / 2, qy = 1030;
     if (qr) {
         x.save();
         x.shadowColor = 'rgba(0,0,0,.55)'; x.shadowBlur = 26; x.shadowOffsetY = 10;
-        roundRect(x, qx - 16, qy - 16, qs + 32, qs + 32, 20);
+        roundRect(x, qx - 18, qy - 18, qs + 36, qs + 36, 22);
         x.fillStyle = '#ffffff'; x.fill();
         x.restore();
         x.drawImage(qr, qx, qy, qs, qs);
