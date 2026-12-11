@@ -5,6 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>星穹圣诞树 · Galaxy Tree</title>
 <meta name="description" content="由星尘汇聚而成的圣诞树，可旋转、可散开成星云、可挂上你的照片。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2303060f'/%3E%3Cpath d='M32 8l5.6 17.2H55L40.2 36l5.6 17.2L32 42.6 18.2 53.2 23.8 36 9 25.2h17.4z' fill='%23e6c98a'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#03060f">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="星穹圣诞树">
+<meta property="og:title" content="星穹圣诞树 · Merry Christmas">
+<meta property="og:description" content="由星尘汇聚而成的圣诞树，可旋转、可散开成星云、可挂上你的照片。">
+<meta property="og:url" content="https://lutianlin-a11y.github.io/christmas-galaxy/">
+<meta property="og:image" content="https://lutianlin-a11y.github.io/christmas-galaxy/assets/og-cover.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="星穹圣诞树 · Merry Christmas">
+<meta name="twitter:description" content="由星尘汇聚而成的圣诞树，可旋转、可散开成星云、可挂上你的照片。">
+<meta name="twitter:image" content="https://lutianlin-a11y.github.io/christmas-galaxy/assets/og-cover.jpg">
 <style>
     :root { --gold: #e6c98a; --gold-dim: rgba(230, 201, 138, .32); --ink: #03060f; --panel: rgba(8, 14, 30, .62); }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -27,6 +41,7 @@
     .btn:hover { background: rgba(230,201,138,.12); border-color: rgba(230,201,138,.6); }
     .btn:active { transform: scale(.97); }
     .btn.gold { background: linear-gradient(180deg, rgba(230,201,138,.26), rgba(230,201,138,.08)); border-color: rgba(230,201,138,.65); }
+    .btn:disabled { opacity: .38; cursor: not-allowed; }
 
     #panel { position: fixed; left: 16px; top: 16px; z-index: 20; width: 244px; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; scrollbar-width: none; transition: opacity .35s ease, transform .35s ease; }
     #panel::-webkit-scrollbar { display: none; }
@@ -107,7 +122,7 @@
         <button class="btn" onclick="setMode('TEXT')">🎬 字幕</button>
         <button class="btn" onclick="openAlbum()">🎁 相册</button>
     </div>
-    <button class="btn gold" style="width:100%;" onclick="burstText()">💥 让字幕炸开</button>
+    <button class="btn gold" data-burst style="width:100%;" onclick="burstText()">💥 让字幕炸开</button>
 
     <div class="sec-title">拍 立 得 回 忆</div>
     <div class="row"><label>照片大小</label><input type="range" id="slider-photo" min="0.6" max="2" step="0.1" value="1" oninput="updatePhotoScale(this.value)"></div>
@@ -120,6 +135,7 @@
     </div>
     <div class="row"><label>音量</label><input type="range" id="slider-volume" min="0" max="100" value="55" oninput="updateVolume(this.value)"></div>
     <div class="row"><label>速度</label><input type="range" id="slider-speed" min="80" max="100" value="92" oninput="updateSpeed(this.value)"></div>
+    <select id="select-track" onchange="switchTrack(this.value)" style="display:none; margin-top:6px;"></select>
     <div class="hint" id="music-status">Last Christmas · 准备中…</div>
 
     <div class="sec-title">祝 福 语</div>
@@ -139,7 +155,7 @@
     <button class="mbtn" onclick="toggleMusicPlay()"><b>♪</b><span>音乐</span></button>
     <button class="mbtn" onclick="shareLink()"><b>↗</b><span>分享</span></button>
 </div>
-<button id="burst-fab" onclick="burstText()">💥 点这里炸开</button>
+<button id="burst-fab" data-burst onclick="burstText()">💥 点这里炸开</button>
 <div id="hand-chip">✋ 手势已开启</div>
 <div id="hand-cursor"><i></i><em>停留选中</em></div>
 <div id="hand-guide" class="glass" onclick="this.classList.remove('on')">
@@ -543,9 +559,17 @@ const GALLERY = [
     './assets/photos/p5.jpg', './assets/photos/p6.jpg', './assets/photos/p7.webp', './assets/photos/p8.webp',
     './assets/photos/p9.jpg', './assets/photos/p10.jpg', './assets/photos/p11.jpg'
 ];
-function loadGallery() {
-    GALLERY.forEach(src => addPhoto(src, '2026 · 旅行日记'));
+// 照片一张张排队生成纹理：树先出来，照片随后陆续挂上，避免首屏一次性卡住
+const photoQueue = [];
+let photoPumpTimer = null;
+function queuePhoto(src) { photoQueue.push(src); pumpPhotos(); }
+function pumpPhotos() {
+    if (photoPumpTimer || !photoQueue.length) return;
+    const src = photoQueue.shift();
+    addPhoto(src, '2026 · 旅行日记');
+    photoPumpTimer = setTimeout(() => { photoPumpTimer = null; pumpPhotos(); }, IS_MOBILE ? 170 : 110);
 }
+function loadGallery() { GALLERY.forEach(src => queuePhoto(src)); }
 
 /* ---------- 本地存储（IndexedDB 存照片，localStorage 存设置） ---------- */
 const DB = 'galaxy-tree', STORE = 'kv';
@@ -588,8 +612,16 @@ window.setMode = function (mode) {
     if (renderer) renderer.toneMappingExposure = 1.0;
     if (IS_MOBILE && STATE.sheet) toggleSheet();
     syncMobileModeBtn();
+    syncBurstButtons();
     refreshHint();
 };
+function syncBurstButtons() {
+    const can = STATE.mode === 'TEXT';
+    document.querySelectorAll('[data-burst]').forEach(b => {
+        b.disabled = !can;
+        b.title = can ? '' : '先切到字幕模式，炸开才有效果';
+    });
+}
 function syncMobileModeBtn() {
     const b = document.getElementById('mbtn-mode'); if (!b) return;
     const icon = b.querySelector('b'), txt = b.querySelector('span');
@@ -601,10 +633,10 @@ function refreshHint() {
     const map = { TREE: '拖动旋转 · 双指缩放 · 点击相框放大', SCATTER: '星云形态 · 拖动旋转', TEXT: '点击画面让字幕炸开 · 拖动可旋转 · 点「🎄」回圣诞树', FOCUS: '再点一下相框返回' };
     document.getElementById('gesture-hint').textContent = map[STATE.mode] || '';
 }
-window.toast = function (msg) {
+window.toast = function (msg, ms) {
     const el = document.getElementById('toast');
     el.textContent = msg; el.classList.add('show');
-    clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('show'), 2400);
+    clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('show'), ms || 2400);
 };
 window.openAlbum = function () {
     const f = document.getElementById('file-input');
@@ -1157,7 +1189,14 @@ function animate() {
 }
 
 /* ---------- 音乐：Last Christmas（本地音轨，唯一 BGM，放慢并保留音高） ---------- */
-const MUSIC = { file: './assets/last-christmas.mp3', rate: 0.92 };
+const MUSIC = {
+    rate: 0.92,
+    index: 0,
+    // 以后加歌只需要在这里追加一条，界面会自动出现切换下拉
+    tracks: [
+        { name: 'Last Christmas', file: './assets/last-christmas.mp3' }
+    ]
+};
 let audioCtx = null, musicGain = null, musicChainBuilt = false;
 
 function updatePlayBtn() { document.getElementById('btn-play').textContent = isMusicPlaying ? '⏸ 暂停' : '▶ 播放'; }
@@ -1191,34 +1230,46 @@ async function buildMusicChain() {
     } catch (e) { console.warn('Web Audio 增强不可用，改用原生播放', e); }
 }
 
+function currentTrack() { return MUSIC.tracks[MUSIC.index] || MUSIC.tracks[0]; }
+function musicStatus(text) { const el = document.getElementById('music-status'); if (el) el.textContent = text; }
+function musicLabel() { return currentTrack().name + ' · ' + Math.round(bgmAudio.playbackRate * 100) + '% 速度 · 原始音轨'; }
+
 async function startMusic() {
+    const t = currentTrack();
+    // 静音入场：只有用户点了播放才真正开始下载音轨
+    if (!bgmAudio.src) bgmAudio.src = t.file;
     try {
         await buildMusicChain();
         if (!musicChainBuilt) bgmAudio.volume = parseFloat(document.getElementById('slider-volume').value) / 100;
+        bgmAudio.playbackRate = MUSIC.rate;
         await bgmAudio.play();
         isMusicPlaying = true;
+        musicStatus(musicLabel());
     } catch (e) { isMusicPlaying = false; }
     updatePlayBtn();
 }
 
+function buildTrackSelect() {
+    const sel = document.getElementById('select-track');
+    if (!sel) return;
+    if (MUSIC.tracks.length < 2) { sel.style.display = 'none'; return; }
+    sel.innerHTML = MUSIC.tracks.map((t, i) => '<option value="' + i + '">' + t.name + '</option>').join('');
+    sel.value = String(MUSIC.index);
+    sel.style.display = '';
+}
+
 function initMusic() {
-    bgmAudio.src = MUSIC.file;
     bgmAudio.loop = true;
-    bgmAudio.preload = 'auto';
+    bgmAudio.preload = 'none';   // 首屏不抢带宽
     bgmAudio.playsInline = true;
     bgmAudio.setAttribute('playsinline', ''); bgmAudio.setAttribute('webkit-playsinline', '');
-    bgmAudio.volume = 1;
+    bgmAudio.volume = parseFloat(document.getElementById('slider-volume').value) / 100;
     if ('preservesPitch' in bgmAudio) bgmAudio.preservesPitch = true;
     bgmAudio.playbackRate = MUSIC.rate;
-    const statusEl = document.getElementById('music-status');
-    const speedLabel = () => statusEl.textContent = 'Last Christmas · ' + Math.round(bgmAudio.playbackRate * 100) + '% 速度 · 原始音轨';
-    if (bgmAudio.readyState >= 1) speedLabel(); else bgmAudio.addEventListener('loadedmetadata', speedLabel, { once: true });
-    // 加载状态与失败提示，避免手机上“点了没反应又不知道原因”
-    statusEl.textContent = 'Last Christmas · 加载中…';
-    bgmAudio.addEventListener('canplay', () => { if (!isMusicPlaying) speedLabel(); }, { once: true });
-    bgmAudio.addEventListener('error', () => { statusEl.textContent = '音乐加载失败，请检查网络后刷新'; }, { once: true });
-    bgmAudio.load();
-    document.addEventListener('pointerdown', function once() { if (!isMusicPlaying) startMusic(); }, { once: true });
+    musicStatus('点击 ▶ 播放《' + currentTrack().name + '》');
+    buildTrackSelect();
+    bgmAudio.addEventListener('canplay', () => { if (!isMusicPlaying) musicStatus(musicLabel()); }, { once: true });
+    bgmAudio.addEventListener('error', () => { musicStatus('音乐加载失败，请检查网络后刷新'); }, { once: true });
 }
 
 window.toggleMusicPlay = function () {
@@ -1226,6 +1277,15 @@ window.toggleMusicPlay = function () {
     else startMusic();
 };
 window.restartMusic = function () { bgmAudio.currentTime = 0; startMusic(); };
+window.switchTrack = function (i) {
+    MUSIC.index = Math.max(0, Math.min(MUSIC.tracks.length - 1, parseInt(i, 10) || 0));
+    const wasPlaying = isMusicPlaying;
+    bgmAudio.pause(); isMusicPlaying = false;
+    bgmAudio.src = currentTrack().file;
+    bgmAudio.playbackRate = MUSIC.rate;
+    musicStatus('已选择《' + currentTrack().name + '》');
+    if (wasPlaying) startMusic(); else updatePlayBtn();
+};
 window.updateVolume = function (v) {
     const g = Math.max(0, Math.min(1, v / 100));
     if (musicGain) musicGain.gain.value = g; else bgmAudio.volume = g;
@@ -1233,7 +1293,7 @@ window.updateVolume = function (v) {
 window.updateSpeed = function (v) {
     const r = Math.max(0.8, Math.min(1, v / 100));
     bgmAudio.playbackRate = r;
-    document.getElementById('music-status').textContent = 'Last Christmas · ' + Math.round(r * 100) + '% 速度 · 原始音轨';
+    musicStatus(musicLabel());
 };
 
 /* ---------- 手势（可选，需 HTTPS 或 localhost） ---------- */
@@ -1292,11 +1352,22 @@ function setRenderQuality(full) {
     if (snowMat) snowMat.uniforms.uPx.value = ratio;
     trailMats.forEach(m => { m.uniforms.uPx.value = ratio; });
 }
+// 先看设备里到底有没有摄像头，没有再提示，避免直接弹权限或报 NotFoundError
+async function hasCamera() {
+    try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return true;
+        const list = await navigator.mediaDevices.enumerateDevices();
+        return list.some(d => d.kind === 'videoinput');
+    } catch (e) { return true; }
+}
 window.enableGesture = async function () {
     if (handLandmarker || gestureBusy) return;
-    if (!window.isSecureContext) { toast('摄像头需要 HTTPS 或 localhost'); return; }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast('当前浏览器不支持摄像头，请用系统浏览器（Safari/Chrome）打开'); return; }
+    if (!window.isSecureContext) { toast('摄像头需要 HTTPS 或 localhost', 3600); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast('当前浏览器不支持摄像头，请用系统浏览器（Safari/Chrome）打开', 3600); return; }
     gestureBusy = true;
+    if (!(await hasCamera())) { toast('未检测到摄像头 · 手势控制建议在手机上玩', 4200); gestureBusy = false; return; }
+    // 电脑端也能用，但体验最好在手机上，先给一句提示
+    if (!IS_MOBILE) toast('电脑端手势需要摄像头 · 手机体验更好', 2200);
     setGestureLabel('加载中');
     try {
         video = document.createElement('video');
@@ -1340,7 +1411,8 @@ window.enableGesture = async function () {
     } catch (e) {
         console.warn(e);
         setGestureLabel('手势');
-        toast('手势不可用：请允许相机权限（微信内可能被限制）');
+        const name = (e && e.name) || '';
+        toast(name === 'NotAllowedError' ? '摄像头权限被拒绝，手势需要相机权限' : '手势不可用：未检测到可用摄像头（微信内可能被限制）', 4200);
         try { if (gestureStream) gestureStream.getTracks().forEach(t => t.stop()); } catch (err) {}
         gestureStream = null;
         if (video) { video.remove(); video = null; }
@@ -1645,6 +1717,7 @@ function bindEvents() {
         const files = Array.from(e.target.files || []); if (!files.length) return;
         clearPhotos();   // 替换旧的回忆照片
         photoStore = [];
+        photoQueue.length = 0;
         files.slice(0, CONFIG.maxPhotos).forEach(f => {
             const r = new FileReader();
             r.onload = ev => {
@@ -1654,7 +1727,7 @@ function bindEvents() {
                     const c = document.createElement('canvas'); c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
                     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
                     const url = c.toDataURL('image/jpeg', 0.82);
-                    photoStore.push(url); addPhoto(url, '2026 · 旅行日记'); persistPhotos();
+                    photoStore.push(url); queuePhoto(url); persistPhotos();
                 };
                 img.src = ev.target.result;
             };
@@ -1693,17 +1766,21 @@ async function init() {
     loadSettings();
     bindEvents();
     refreshHint();
-    try {
-        const saved = await dbGet('photos');
-        if (Array.isArray(saved) && saved.length) { photoStore = saved; saved.forEach(u => addPhoto(u, '2026 · 旅行日记')); }
-        else loadGallery();
-    } catch (e) { console.warn(e); loadGallery(); }
-    // 兜底：部分手机浏览器读不到本地相册数据时，3 秒后自动补回内置照片
-    setTimeout(() => { if (!photos.length) loadGallery(); }, 3000);
+    syncBurstButtons();
     initMusic();
     animate();
-    setTimeout(() => document.getElementById('loader').classList.add('hide'), 350);
+    // 首帧先出来，再退场遮罩；照片纹理延后排队生成
+    setTimeout(() => document.getElementById('loader').classList.add('hide'), 260);
     if (IS_MOBILE) setTimeout(() => toast('👆 点底部「换照片」，换成你们的回忆'), 2200);
+    setTimeout(async () => {
+        try {
+            const saved = await dbGet('photos');
+            if (Array.isArray(saved) && saved.length) { photoStore = saved; saved.forEach(u => queuePhoto(u)); }
+            else loadGallery();
+        } catch (e) { console.warn(e); loadGallery(); }
+    }, 300);
+    // 兜底：照片队列彻底为空时再补一次内置相册
+    setTimeout(() => { if (!photos.length && !photoQueue.length && !photoPumpTimer) loadGallery(); }, 6000);
 }
 init();
 </script>
