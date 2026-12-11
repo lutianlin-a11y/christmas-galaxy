@@ -64,6 +64,13 @@
     #gesture-hint { position: fixed; left: 0; right: 0; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 8; text-align: center; font-size: 11px; letter-spacing: .26em; color: rgba(233,238,251,.62); pointer-events: none; }
     #toast { position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom)); transform: translate(-50%, 12px); z-index: 90; padding: 9px 16px; border-radius: 999px; font-size: 12px; letter-spacing: .06em; color: #f6e7c1; background: rgba(8,14,30,.9); border: 1px solid var(--gold-dim); opacity: 0; pointer-events: none; transition: opacity .3s, transform .3s; white-space: nowrap; }
     #toast.show { opacity: 1; transform: translate(-50%, 0); }
+    /* 分享海报浮层 */
+    #poster-modal { position: fixed; inset: 0; z-index: 120; display: none; align-items: center; justify-content: center; padding: 18px; background: rgba(3,6,15,.94); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+    #poster-modal.on { display: flex; }
+    .poster-card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-height: 100%; }
+    #poster-img { max-width: 92vw; max-height: 66vh; border-radius: 12px; box-shadow: 0 22px 60px rgba(0,0,0,.65); background: rgba(255,255,255,.04); }
+    #poster-tip { font-size: 12px; color: #aab6d6; letter-spacing: .06em; text-align: center; }
+    .poster-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 
     #mobile-bar { display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); gap: 6px; background: linear-gradient(180deg, rgba(3,6,15,0), rgba(3,6,15,.86) 38%); }
     .mbtn { flex: 1; appearance: none; border: 1px solid rgba(230,201,138,.2); background: rgba(10,18,36,.66); color: #f3e6c4; border-radius: 12px; padding: 7px 0 6px; font-size: 10px; letter-spacing: .06em; display: flex; flex-direction: column; align-items: center; gap: 3px; min-height: 50px; }
@@ -127,6 +134,7 @@
         <button class="btn" onclick="openAlbum()">🎁 相册</button>
     </div>
     <button class="btn gold" data-burst style="width:100%;" onclick="burstText()">💥 让字幕炸开</button>
+    <button class="btn" style="width:100%;" onclick="openPoster()">🖼 生成分享海报</button>
 
     <div class="sec-title">拍 立 得 回 忆</div>
     <div class="row"><label>照片大小</label><input type="range" id="slider-photo" min="0.6" max="2" step="0.1" value="1" oninput="updatePhotoScale(this.value)"></div>
@@ -157,7 +165,18 @@
     <button class="mbtn" onclick="openAlbum()"><b>🎁</b><span>换照片</span></button>
     <button class="mbtn" id="mbtn-gesture" onclick="toggleGesture()"><b>✋</b><span id="mgesture-label">手势</span></button>
     <button class="mbtn" onclick="toggleMusicPlay()"><b>♪</b><span>音乐</span></button>
-    <button class="mbtn" onclick="shareLink()"><b>↗</b><span>分享</span></button>
+    <button class="mbtn" onclick="openPoster()"><b>↗</b><span>分享</span></button>
+</div>
+<div id="poster-modal">
+    <div class="poster-card">
+        <img id="poster-img" alt="星穹圣诞树分享海报">
+        <div id="poster-tip">正在生成…</div>
+        <div class="poster-actions">
+            <button class="btn gold" onclick="savePoster()">保存 / 分享</button>
+            <button class="btn" onclick="shareLink()">复制链接</button>
+            <button class="btn" onclick="closePoster()">关闭</button>
+        </div>
+    </div>
 </div>
 <button id="burst-fab" data-burst onclick="burstText()">💥 点这里炸开</button>
 <div id="hand-chip">✋ 手势已开启</div>
@@ -664,6 +683,116 @@ window.shareLink = async function () {
         await navigator.clipboard.writeText(url);
         toast('链接已复制，去微信粘贴给朋友；朋友圈可点右上角「···」分享');
     } catch (e) { toast('长按顶部地址复制链接，或点微信右上角「···」分享'); }
+};
+
+/* ---------- 分享海报：当前画面 + 祝福语 + 二维码 ---------- */
+let posterDataUrl = null;
+function loadImage(src) {
+    return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+}
+function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+}
+async function buildPoster() {
+    const W = 1080, H = 1440;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const x = c.getContext('2d');
+    // 同一帧内先渲染再取图，避免 WebGL 绘制缓冲被清空
+    composer.render();
+    const gl = renderer.domElement;
+    const s = Math.max(W / gl.width, H / gl.height);
+    const dw = gl.width * s, dh = gl.height * s;
+    x.fillStyle = '#03060f'; x.fillRect(0, 0, W, H);
+    x.drawImage(gl, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    // 顶部 / 底部压暗，保证文字可读
+    let g = x.createLinearGradient(0, 0, 0, 470);
+    g.addColorStop(0, 'rgba(3,6,15,.8)'); g.addColorStop(1, 'rgba(3,6,15,0)');
+    x.fillStyle = g; x.fillRect(0, 0, W, 470);
+    g = x.createLinearGradient(0, H - 860, 0, H);
+    g.addColorStop(0, 'rgba(3,6,15,0)'); g.addColorStop(0.35, 'rgba(3,6,15,.6)'); g.addColorStop(0.72, 'rgba(3,6,15,.9)'); g.addColorStop(1, 'rgba(3,6,15,.98)');
+    x.fillStyle = g; x.fillRect(0, H - 860, W, 860);
+    // 标题
+    x.textAlign = 'center'; x.textBaseline = 'middle';
+    const gold = x.createLinearGradient(W * 0.18, 0, W * 0.82, 0);
+    gold.addColorStop(0, '#fff6dc'); gold.addColorStop(0.45, '#e6c98a'); gold.addColorStop(0.72, '#fff2c9'); gold.addColorStop(1, '#d4af37');
+    x.fillStyle = gold;
+    x.font = 'bold 92px Georgia, "Times New Roman", serif';
+    x.fillText('Merry Christmas', W / 2, 166);
+    x.fillStyle = 'rgba(233,238,251,.72)';
+    x.font = '30px "PingFang SC", "Microsoft YaHei", sans-serif';
+    x.fillText('2026 · 星穹圣诞树', W / 2, 246);
+    // 自定义祝福语
+    const bless = (document.getElementById('input-text').value || '').trim();
+    if (bless && bless !== 'Merry Christmas') {
+        x.fillStyle = 'rgba(255,243,214,.94)';
+        x.font = '40px "PingFang SC", "Microsoft YaHei", serif';
+        x.fillText(bless.slice(0, 24), W / 2, 1000);
+    }
+    // 二维码
+    let qr = null;
+    try { qr = await loadImage('./assets/qr.png'); } catch (e) {}
+    const qs = 224, qx = (W - qs) / 2, qy = 1120;
+    if (qr) {
+        x.save();
+        x.shadowColor = 'rgba(0,0,0,.55)'; x.shadowBlur = 26; x.shadowOffsetY = 10;
+        roundRect(x, qx - 16, qy - 16, qs + 32, qs + 32, 20);
+        x.fillStyle = '#ffffff'; x.fill();
+        x.restore();
+        x.drawImage(qr, qx, qy, qs, qs);
+        x.fillStyle = 'rgba(233,238,251,.66)';
+        x.font = '26px "PingFang SC", "Microsoft YaHei", sans-serif';
+        x.fillText('长按识别 · 打开星穹圣诞树', W / 2, qy + qs + 52);
+    } else {
+        x.fillStyle = 'rgba(233,238,251,.7)';
+        x.font = '24px "PingFang SC", "Microsoft YaHei", sans-serif';
+        x.fillText('lutianlin-a11y.github.io/christmas-galaxy', W / 2, H - 96);
+    }
+    return c.toDataURL('image/jpeg', 0.92);
+}
+window.openPoster = async function () {
+    const modal = document.getElementById('poster-modal');
+    const img = document.getElementById('poster-img');
+    const tip = document.getElementById('poster-tip');
+    modal.classList.add('on');
+    img.removeAttribute('src');
+    tip.textContent = '正在生成…';
+    try {
+        posterDataUrl = await buildPoster();
+        img.src = posterDataUrl;
+        tip.textContent = IS_MOBILE ? '长按图片保存到相册，或点「保存 / 分享」' : '点「保存 / 分享」下载图片';
+    } catch (e) {
+        console.warn(e);
+        tip.textContent = '生成失败，请关闭后重试';
+    }
+};
+window.closePoster = function () {
+    document.getElementById('poster-modal').classList.remove('on');
+    document.getElementById('poster-img').removeAttribute('src');
+    posterDataUrl = null;
+};
+window.savePoster = async function () {
+    if (!posterDataUrl) return;
+    try {
+        if (IS_MOBILE && navigator.canShare) {
+            const blob = await (await fetch(posterDataUrl)).blob();
+            const file = new File([blob], 'merry-christmas.jpg', { type: 'image/jpeg' });
+            if (navigator.canShare({ files: [file] })) {
+                await navigator.share({ files: [file], title: '星穹圣诞树', text: 'Merry Christmas' });
+                return;
+            }
+        }
+    } catch (e) {}
+    const a = document.createElement('a');
+    a.href = posterDataUrl; a.download = 'merry-christmas.jpg';
+    document.body.appendChild(a); a.click(); a.remove();
+    toast(IS_MOBILE ? '长按图片可保存到相册' : '已开始下载海报', 2800);
 };
 
 window.toggleSheet = function () {
